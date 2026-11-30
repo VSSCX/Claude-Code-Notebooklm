@@ -14,6 +14,7 @@ from ..config import settings
 
 log = logging.getLogger(__name__)
 HOJA = "Base para carga"
+REVISAR_CADA = max(settings.actualizar_bases_min, 1) * 60       # segundos entre revisiones del archivo de la red
 _estado = {"mtime": None, "revisado": 0.0, "datos": {}, "error": "",
            "filas": None, "revisado_filas": 0.0}
 _lock = threading.Lock()
@@ -60,7 +61,7 @@ def filas() -> list[list]:
     if not _lock.acquire(blocking=False):                  # otra petición ya la lee: se usa lo último
         return _estado.get("filas") or []
     try:
-        if _estado.get("filas") is not None and time.time() - _estado["revisado_filas"] < max(settings.actualizar_bases_min, 1) * 60:
+        if _estado.get("filas") is not None and time.time() - _estado["revisado_filas"] < REVISAR_CADA:
             return _estado["filas"]
         _estado["revisado_filas"] = time.time()
         try:
@@ -108,7 +109,7 @@ def medidas() -> dict:
     if not _lock.acquire(blocking=False):
         return _estado["datos"]
     try:
-        if time.time() - _estado["revisado"] < max(settings.actualizar_bases_min, 1) * 60:          # también tras un fallo: no se reintenta a cada petición
+        if time.time() - _estado["revisado"] < REVISAR_CADA:          # también tras un fallo: no se reintenta a cada petición
             return _estado["datos"]
         _estado["revisado"] = time.time()
         try:
