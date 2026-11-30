@@ -1725,11 +1725,28 @@ def test_kits_se_cargan_desde_excel_se_reemplazan_y_se_borran(c, tmp_path):
     assert c.get("/api/kits?buscar=KIT-2").json()["filas"][0]["componentes"] == [{"sku": "900276671", "cantidad": 3}]
     assert c.post("/api/kits/importar", files={"file": ("kits.txt", b"x")}).status_code == 422
     assert c.delete("/api/kits/KIT-2").status_code == 200 and c.delete("/api/kits/KIT-2").status_code == 404
-    assert c.get("/api/kits").json()["total"] == 1
+    assert c.get("/api/kits").json()["total"] == 1 + 3                   # KIT-1 y los tres de fábrica
     pl = c.get("/api/kits/plantilla")
     assert pl.status_code == 200 and pl.content[:2] == b"PK"
     # la plantilla se puede cargar tal cual
     assert c.post("/api/kits/importar", files={"file": ("p.xlsx", pl.content)}).json()["nuevos"] == 2
+
+
+def test_los_tres_kits_principales_vienen_de_fabrica_y_no_se_vuelven_a_poner(c):
+    d = c.get("/api/kits").json()
+    por_sku = {k["sku"]: k for k in d["filas"]}
+    assert set(por_sku) == {"240099562", "240099561", "240099564"} and d["total"] == 3
+    k = por_sku["240099562"]
+    assert k["descripcion"] == "KIT EMPOTRABLE OM6TX-KM4TX-DM6SS"
+    assert [(x["sku"], x["cantidad"]) for x in k["componentes"]] == [("900276733", 1), ("900276748", 1), ("946522186", 1)]
+    assert [x["sku"] for x in por_sku["240099564"]["componentes"]] == ["900276730", "900276747", "946522186"]
+    # el que se borra no vuelve a aparecer; los cambios que alguien haga se respetan
+    assert c.delete("/api/kits/240099561").status_code == 200
+    assert {k["sku"] for k in c.get("/api/kits").json()["filas"]} == {"240099562", "240099564"}
+    from app.db import SessionLocal
+    from app.integrations import kits
+    with SessionLocal() as s:
+        assert kits.asegurar_semilla(s) == 0 and set(kits.definiciones(s)) == {"240099562", "240099564"}
 
 
 def test_un_kit_se_cubica_con_las_medidas_de_sus_componentes(c, tmp_path, monkeypatch):

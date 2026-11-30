@@ -7,6 +7,7 @@ el resto no se toca.
 from __future__ import annotations
 
 import io
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -14,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..cubicaje.kits import KitDef
-from ..models import Kit, KitComponente, ahora
+from ..models import Config, Kit, KitComponente, ahora
 
 CABECERA = ("Kit código SAP", "Descripción del kit", "Componente código SAP", "Cantidad por kit")
 
@@ -25,6 +26,42 @@ def norm_sku(v) -> str:
     if isinstance(v, float) and v.is_integer():
         v = int(v)
     return re.sub(r"^0+(?=\d)", "", str(v).strip())
+
+
+# Los kits principales vienen de fábrica (Plantilla_Kits_2.xlsx): hornos empotrables con su encimera y su campana. Se cargan una sola vez en
+# cada instalación; si alguien los borra o los cambia, no se vuelven a poner. Una versión nueva de la lista (otro número) agrega solo los que
+# todavía no existen. Kit -> (descripción, [(componente, cantidad por kit)]).
+SEMILLA_VERSION = 1
+KITS_BASE = {
+    "240099562": ("KIT EMPOTRABLE OM6TX-KM4TX-DM6SS", [("900276733", 1), ("900276748", 1), ("946522186", 1)]),
+    "240099561": ("KIT EMPOTRABLE OM6TB-KM4GX-DM6SS", [("900276730", 1), ("900276746", 1), ("946522186", 1)]),
+    "240099564": ("KIT EMPOTRABLE OM6TB-KM4CX-DM6SS", [("900276730", 1), ("900276747", 1), ("946522186", 1)]),
+}
+_CLAVE_SEMILLA = "semilla_kits"
+
+
+def asegurar_semilla(s: Session) -> int:
+    """Deja cargados los kits de fábrica que falten, una sola vez por versión de la lista. Devuelve cuántos agregó."""
+    marca = s.get(Config, _CLAVE_SEMILLA)
+    if marca is not None:
+        try:
+            if int(json.loads(marca.valor).get("version", 0)) >= SEMILLA_VERSION:
+                return 0
+        except (ValueError, TypeError, AttributeError):
+            pass
+    existentes = set(s.scalars(select(Kit.sku)).all())
+    nuevos = 0
+    for sku, (desc, comps) in KITS_BASE.items():
+        if sku in existentes:
+            continue
+        s.add(Kit(sku=sku, descripcion=desc, componentes=[KitComponente(sku=c, cantidad=q) for c, q in comps]))
+        nuevos += 1
+    if marca is None:
+        marca = Config(clave=_CLAVE_SEMILLA)
+    marca.valor = json.dumps({"version": SEMILLA_VERSION}, ensure_ascii=False)
+    s.add(marca)
+    s.flush()
+    return nuevos
 
 
 @dataclass
@@ -84,6 +121,7 @@ def _entero(v) -> int:
 
 
 def importar(s: Session, filas: list[dict]) -> Resumen:
+    asegurar_semilla(s)
     r = Resumen(total_filas=len(filas))
     grupos: dict[str, dict] = {}
     for n, f in enumerate(filas, start=2):
@@ -137,11 +175,13 @@ def importar(s: Session, filas: list[dict]) -> Resumen:
 
 def definiciones(s: Session) -> dict[str, KitDef]:
     """Kits listos para el motor, por SKU."""
+    asegurar_semilla(s)
     return {k.sku: KitDef(k.sku, k.descripcion, [(c.sku, c.cantidad) for c in k.componentes])
             for k in s.scalars(select(Kit)).all() if k.componentes}
 
 
 def listar(s: Session, buscar: str = "", limite: int = 100) -> dict:
+    asegurar_semilla(s)
     q = select(Kit).order_by(Kit.sku)
     t = (buscar or "").strip()
     if t:
@@ -155,6 +195,7 @@ def listar(s: Session, buscar: str = "", limite: int = 100) -> dict:
 
 
 def borrar(s: Session, sku: str) -> bool:
+    asegurar_semilla(s)
     k = s.get(Kit, norm_sku(sku))
     if k is None:
         return False

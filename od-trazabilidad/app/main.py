@@ -27,6 +27,7 @@ async def _vida(_app):
     _cargar_conexion_bases()
     _respaldo_al_iniciar()
     _rellenar_flujo()
+    _sembrar_kits()
     yield
 
 
@@ -177,6 +178,20 @@ def _rellenar_flujo():
             log.info("Resumen de flujo creado para %s pedidos", n)
     except Exception as e:  # noqa: BLE001
         log.warning("No se pudo preparar el resumen del flujo: %s", e)
+
+
+def _sembrar_kits():
+    """Los kits principales vienen de fábrica: se cargan al abrir, una sola vez por instalación."""
+    from .db import SessionLocal
+    from .integrations import kits
+    try:
+        with SessionLocal() as s:
+            n = kits.asegurar_semilla(s)
+            s.commit()
+        if n:
+            log.info("Kits de fábrica cargados: %s", n)
+    except Exception as e:  # noqa: BLE001 - sin los kits de fábrica la plataforma sigue funcionando
+        log.warning("No se pudieron cargar los kits de fábrica: %s", e)
 
 
 def _respaldo_al_iniciar():
