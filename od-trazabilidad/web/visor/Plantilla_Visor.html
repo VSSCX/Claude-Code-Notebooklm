@@ -1011,7 +1011,7 @@ window.buildScene=buildScene;
    (todas las cajas de un producto del camión) o por pallet. Siempre cae sobre lo que tenga debajo (el piso, una tarima u otra caja), así
    que no flota. Las reglas del motor (peso, apilado, apoyo) se avisan pero no se imponen: la sugerencia es la primera opción, el analista decide.
    Cada cambio rehace el resumen del camión y se le avisa a la plataforma (od-visor-editado), que guarda y recalcula las cargas. */
-const EDIT={sel:[],selSet:new Set(),anc:null,ambito:'caja',hist:[],rehacer:[],drag:null,permitido:false,vehiculos:[],selGrupo:null,t:null,msgT:null,ultimo:0};
+const EDIT={sel:[],selSet:new Set(),anc:null,ambito:'caja',hist:[],rehacer:[],drag:null,permitido:false,solo:false,vehiculos:[],selGrupo:null,t:null,msgT:null,ultimo:0};
 const ED_EPS=0.05;
 function ED_cam(){return CAM[cur];}
 window.EDIT_oculta=function(b){return EDIT.selSet.size>0&&EDIT.selSet.has(b);};
@@ -1111,10 +1111,14 @@ function ED_cambio(idxs){
   indexarDatos();renderTabs();renderStats();renderLegend();
   ED_build();ED_panel();ED_notificar();
 }
+function ED_emitir(){
+  EDIT.t=null;
+  try{parent.postMessage({tipo:'od-visor-editado',datos:JSON.stringify(DATA)},location.origin);}catch(e){}
+}
 function ED_notificar(){
   if(parent===window)return;
   clearTimeout(EDIT.t);
-  EDIT.t=setTimeout(function(){try{parent.postMessage({tipo:'od-visor-editado',datos:JSON.stringify(DATA)},location.origin);}catch(e){}},450);
+  EDIT.t=setTimeout(ED_emitir,450);
 }
 
 /* ---- Selección ---- */
@@ -1415,9 +1419,10 @@ function ED_panel(){
   document.getElementById('ed-det').textContent=(it.desc||b.cod)+' · '+ED_r1(b.dx)+' × '+ED_r1(b.dy)+' × '+ED_r1(b.dz)+' cm';
   document.querySelectorAll('#ed-ambito button').forEach(function(x){
     const a=x.getAttribute('data-a');x.setAttribute('aria-pressed',String(EDIT.ambito===a));
-    x.disabled=(a==='pallet'&&!b.pal);});
+    x.disabled=(a==='pallet'&&(!b.pal||EDIT.solo));});    // en la vista de un pallet suelto no hay otro camión ni se saca el pallet entero
   document.getElementById('ed-girar').disabled=n!==1;document.getElementById('ed-voltear').disabled=n!==1;
   document.getElementById('ed-des').disabled=!EDIT.hist.length;document.getElementById('ed-reh').disabled=!EDIT.rehacer.length;
+  document.getElementById('ed-pasar-fila').hidden=EDIT.solo;
   const sel=document.getElementById('ed-dest'),prev=sel.value;
   const op=[];CAM.forEach(function(c,i){if(i!==cur)op.push('<option value="'+i+'">Camión '+(c.idx||i+1)+' ('+(c.tipo||'')+')</option>');});
   (EDIT.vehiculos.length?EDIT.vehiculos:[{tipo:ED_cam().tipo}]).forEach(function(v,i){op.push('<option value="'+(-i-1)+'">Camión nuevo: '+v.tipo+'</option>');});
@@ -1443,7 +1448,7 @@ function ED_ambito(a){if(!EDIT.anc)return;ED_seleccionar(EDIT.anc,a);}
   d.innerHTML='<div class="ed-t"><b id="ed-n"></b><span id="ed-det"></span></div>'+
    '<div class="ed-seg" id="ed-ambito" role="group" aria-label="Qué se mueve"><button type="button" data-a="caja" title="Solo esta caja">Caja</button><button type="button" data-a="columna" title="Esta caja y lo que tiene encima">Con encima</button><button type="button" data-a="producto" title="Todas las cajas de este producto en el camión">Producto</button><button type="button" data-a="pallet" title="Todo el pallet, con su tarima">Pallet</button></div>'+
    '<div class="ed-f"><button type="button" id="ed-girar" title="Girar 90° (R)">Girar</button><button type="button" id="ed-voltear" title="Voltear: otra cara queda arriba (V)">Voltear</button><button type="button" id="ed-quitar" class="ed-q" title="Quitar del camión (Supr)">Quitar</button></div>'+
-   '<div class="ed-f"><select id="ed-dest" aria-label="Camión de destino"></select><input id="ed-cant" type="number" min="1" title="Cuántas cajas del producto" aria-label="Cantidad de cajas"><button type="button" id="ed-pasar" class="ed-p">Pasar</button></div>'+
+   '<div class="ed-f" id="ed-pasar-fila"><select id="ed-dest" aria-label="Camión de destino"></select><input id="ed-cant" type="number" min="1" title="Cuántas cajas del producto" aria-label="Cantidad de cajas"><button type="button" id="ed-pasar" class="ed-p">Pasar</button></div>'+
    '<div class="ed-f"><button type="button" id="ed-des" title="Deshacer (Ctrl+Z)">Deshacer</button><button type="button" id="ed-reh" title="Rehacer (Ctrl+Y)">Rehacer</button><button type="button" id="ed-listo">Listo</button></div>'+
    '<div class="ed-h">Arrastra la caja para moverla, o usa las flechas (Mayús: 10 cm). Alt desactiva el imán.</div>';
   document.getElementById('stage').appendChild(d);
@@ -1481,7 +1486,8 @@ function ED_ambito(a){if(!EDIT.anc)return;ED_seleccionar(EDIT.anc,a);}
 window.addEventListener('message',function(ev){
   if(ev.source!==parent||ev.origin!==location.origin||!ev.data)return;
   const m=ev.data;
-  if(m.tipo==='od-visor-editable'){window.EDIT_motivo=m.motivo||'';EDIT.permitido=!!m.on;if(!EDIT.permitido)EDIT_limpiar();else ED_panel();ponerHint();}
+  if(m.tipo==='od-visor-volcar'){if(EDIT.t){clearTimeout(EDIT.t);ED_emitir();}}      // la plataforma va a cambiar de vista: lo último movido se guarda ya
+  else if(m.tipo==='od-visor-editable'){window.EDIT_motivo=m.motivo||'';EDIT.solo=!!m.solo;EDIT.permitido=!!m.on;if(!EDIT.permitido)EDIT_limpiar();else ED_panel();ponerHint();}
   else if(m.tipo==='od-visor-vehiculos'&&Array.isArray(m.lista)){EDIT.vehiculos=m.lista;ED_panel();}
 });
 /* ===== fin ajustes a mano ===== */

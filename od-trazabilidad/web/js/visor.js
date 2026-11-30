@@ -73,7 +73,6 @@ const Visor = {
     if (k === 'libre'){
       const c = UI.cub || {};
       if (!(c.camiones && c.camiones.length)) return 'todavía no hay carga cubicada';
-      if ((UI.cubIn || {}).vista === 'pallet') return 'un pallet suelto no se ajusta; cambia a Rampla o Camión';
       return UI.cubCalculando ? 'se está calculando' : '';
     }
     if (k.startsWith('pedido:')){
@@ -86,11 +85,13 @@ const Visor = {
   },
   editable(f){ return !this.motivoNoEditable(f); },
   permitirEdicion(f){
-    const motivo = this.motivoNoEditable(f), on = !motivo, v = on ? '1' : '0:' + motivo;
+    const motivo = this.motivoNoEditable(f), on = !motivo, k = f.dataset.visor, c = UI.cub || {};
+    const solo = on && k === 'libre' && c.vista === 'pallet' && !c.pallet_camion;           // un solo pallet sobre su tarima: no hay otro camión adonde pasar cajas
+    const v = on ? (solo ? '1s' : '1') : '0:' + motivo;
     if (this.editEnv.get(f) === v) return;
     this.editEnv.set(f, v);
-    this.mandar({tipo: 'od-visor-editable', on, motivo}, f);
-    if (on) this.mandar({tipo: 'od-visor-vehiculos', lista: ['rampla', 'camion50'].map(v => { const [tipo, L, W, H] = medidasVista(v); return {tipo, L, W, H}; })}, f);
+    this.mandar({tipo: 'od-visor-editable', on, motivo, solo}, f);
+    if (on && !solo) this.mandar({tipo: 'od-visor-vehiculos', lista: ['rampla', 'camion50'].map(v => { const [tipo, L, W, H] = medidasVista(v); return {tipo, L, W, H}; })}, f);
   },
   /* El analista movió cajas en el 3D: se guarda en el servidor (que rehace las cargas de cada camión). Un solo guardado a la vez;
      si llega otro cambio mientras tanto, se guarda después con lo último. */
@@ -118,6 +119,13 @@ const Visor = {
     }
     this.subiendo[k] = false;
     render();
+  },
+  /* Antes de cambiar de vista: que lo último que se movió ya esté guardado en el servidor */
+  async esperarGuardado(clave){
+    const f = this.frames().find(x => x.dataset.visor === clave); if (!f) return;
+    this.mandar({tipo: 'od-visor-volcar'}, f);
+    await pausa(90);
+    for (let i = 0; i < 100 && (this.subiendo[clave] || this.edit[clave]); i++) await pausa(60);
   },
   mandar(msg, f){ (f ? [f] : this.frames()).forEach(x => this.listos.has(x) && x.contentWindow && x.contentWindow.postMessage(msg, location.origin)); },
   camion(idx, f){ this.mandar({tipo: 'od-visor-camion', idx: idx || 0}, f); },
@@ -192,9 +200,11 @@ document.addEventListener('click', ev => {
 
 /* Aviso sobre el visor cuando el 3D tiene ajustes del analista, con la salida: volver a lo que sugirió el motor. */
 function avisoAjustado(doc, accion, nota = ''){
-  if (!doc || !doc.ajustado) return '';
+  // el contenedor siempre existe (vacío si no hay ajustes): así el aviso no mueve al visor de lugar en el DOM ni lo recarga al aparecer
+  const slot = html => `<div data-k="aviso-aj-${accion}">${html}</div>`;
+  if (!doc || !doc.ajustado) return slot('');
   const a = doc.ajustado;
-  return `<div class="aviso info" role="status"><div class="aviso-cuerpo"><b>Ajustado a mano en el 3D.</b>
+  return slot(`<div class="aviso info" role="status"><div class="aviso-cuerpo"><b>Ajustado a mano en el 3D.</b>
     <span class="small">${fmt(a.cajas_ahora)} cajas ahora${a.cajas_antes !== a.cajas_ahora ? ` (el motor había sugerido ${fmt(a.cajas_antes)})` : ''}. ${nota || 'Las cargas de cada camión salen de lo que dejaste en el 3D.'}</span></div>
-    <button class="btn sm" data-act="${accion}" title="Descarta tus ajustes y deja lo que sugiere el motor">Volver a la sugerencia</button></div>`;
+    <button class="btn sm" data-act="${accion}" title="Descarta tus ajustes y deja lo que sugiere el motor">Volver a la sugerencia</button></div>`);
 }

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ... import domain
-from ...cubicaje import ajustes_manuales
+from ...cubicaje import ajustes_manuales, vistas
 from ...db import get_session
 from ...models import Config
 from ..comun import _clave_cubicaje
@@ -51,22 +51,70 @@ def ajustar_cubicaje_de_pedido(numero: str, body: dict, s: Session = Depends(get
     return doc
 
 
+def _completo_libre(s: Session):
+    """La carga completa del cubicador libre (documento y JSON del visor), o None si no se guardó (cubicaje anterior a esta versión)."""
+    c = s.get(Config, "cubicaje_libre_completo")
+    full = _datos_visor("libre_completo")
+    return (json.loads(c.valor), full) if c is not None and full else (None, "")
+
+
+def _guardar_libre(s: Session, completo: dict, full_json: str, vista: str, n_pal: int, pallet_camion: bool, visor_visto: str = "") -> dict:
+    """Guarda la carga completa y deja lista la vista pedida (la que se ve en pantalla)."""
+    from ...cubicaje.visor import guardar_datos_visor
+    from ...config import settings
+    guardar_datos_visor(settings.visores_dir, "libre_completo", full_json)
+    domain.guardar_config(s, "cubicaje_libre_completo", completo)
+    doc, visor = vistas.presentar(completo, full_json, vista, n_pal, pallet_camion)
+    _escribir_visor("libre", visor, doc)
+    domain.guardar_config(s, "cubicaje_libre", doc)
+    _commit(s)
+    doc["visor_json"] = visor_visto or visor        # lo que el visor mandó, tal cual: así no se recarga (ni pierde la selección) al guardar
+    return doc
+
+
 @router.post("/cubicaje-libre/ajustes")
 def ajustar_cubicaje_libre(body: dict, s: Session = Depends(get_session)):
-    """Lo mismo para el cubicador libre."""
+    """Guarda lo que el analista dejó en el 3D del cubicador libre. Si miraba un solo pallet, sus cambios se vuelven a poner en su lugar
+    del camión: al cambiar de vista siguen ahí."""
     visor = _visor_valido(body)
     c = s.get(Config, "cubicaje_libre")
     doc = json.loads(c.valor) if c else {}
     if not doc.get("camiones"):
         raise HTTPException(404, "No hay un cubicaje que ajustar.")
-    if doc.get("vista") == "pallet":
-        raise HTTPException(422, "Un pallet suelto no se ajusta a mano: cambia a la vista del camión.")
+    completo, full_ant = _completo_libre(s)
+    if completo is None:
+        raise HTTPException(422, "Este cubicaje se calculó antes de poder ajustarlo a mano: vuelve a cubicar y podrás mover las cajas.")
+    vista = str(doc.get("vista") or "rampla")
+    n_pal, camion = int(doc.get("pallet_visto") or 0), bool(doc.get("pallet_camion"))
     try:
-        ajustes_manuales.aplicar(doc, _datos_visor("libre_datos"), visor)
+        if vista == "pallet" and not camion:
+            nuevo = vistas.fusionar_pallet(json.loads(full_ant), json.loads(visor), n_pal)
+            full_nuevo = json.dumps(nuevo, separators=(",", ":"), ensure_ascii=False)
+        else:
+            full_nuevo = visor
+        ajustes_manuales.aplicar(completo, full_ant, full_nuevo)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    _escribir_visor("libre", visor, doc)
-    domain.guardar_config(s, "cubicaje_libre", doc)
-    _commit(s)
-    doc["visor_json"] = visor
-    return doc
+    return _guardar_libre(s, completo, full_nuevo, vista, n_pal, camion, visor)
+
+
+GRUPO_VISTA = {"rampla": "rampla", "pallet": "rampla", "camion50": "camion50"}
+
+
+@router.post("/cubicaje-libre/vista")
+def cambiar_vista_libre(body: dict, s: Session = Depends(get_session)):
+    """Cambia la vista (camión, camión 50, un pallet, otro pallet) de una carga con ajustes a mano SIN volver a cubicar: se muestra
+    la misma carga, tal como quedó. Si esa vista exige armar la carga de otra manera, lo dice y no toca nada."""
+    completo, full = _completo_libre(s)
+    if completo is None or not completo.get("ajustado"):
+        raise HTTPException(409, "Esta carga no tiene ajustes a mano: la vista se arma cubicando.")
+    vista = str(body.get("vista") or "rampla").strip().lower()
+    if vista not in GRUPO_VISTA:
+        raise HTTPException(422, "Vista no válida.")
+    base = str(completo.get("vista_base") or "rampla")
+    if GRUPO_VISTA[vista] != GRUPO_VISTA.get(base, "rampla"):
+        raise HTTPException(422, "Esta carga tiene ajustes a mano y se armó para otro tipo de camión: para verla así hay que volver a la sugerencia "
+                                 "(se pierden los ajustes).")
+    if vista == "pallet" and not vistas.pallets_con_cajas(json.loads(full)):
+        raise HTTPException(422, "Esta carga ajustada no tiene pallets (va a piso): para ver un pallet hay que volver a la sugerencia.")
+    return _guardar_libre(s, completo, full, vista, int(body.get("pallet_n") or 0), bool(body.get("pallet_camion")))

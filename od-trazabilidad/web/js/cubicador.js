@@ -118,6 +118,21 @@ function pedirCalculo(forzar){
   if (!UI.cubCalculando) correrCalculos();
   else renderSoon();
 }
+/* Cambiar de vista (el camión, un pallet, otro pallet) no cambia la carga. Si tiene ajustes a mano se muestra la misma carga tal como quedó, sin
+   cubicar de nuevo; si no, se arma la vista cubicando como siempre. */
+async function pedirVista(){
+  if (!(UI.cub && UI.cub.ajustado)) return pedirCalculo();
+  await Visor.esperarGuardado('libre');
+  const i = UI.cubIn, previo = UI.cub;
+  try {
+    UI.cub = await api('POST', '/cubicaje-libre/vista', {vista: i.vista, pallet_n: i.pallet_n || 0, pallet_camion: !!i.pallet_camion});
+    UI.cubError = ''; UI.cubCam = 0;
+  } catch(e){                                                   // esa vista exige armar la carga de otra manera: queda como estaba
+    Object.assign(i, {vista: previo.vista || 'rampla', pallet_n: previo.pallet_visto || i.pallet_n, pallet_camion: !!previo.pallet_camion});
+    toast(e.message);
+  }
+  render();
+}
 async function correrCalculos(){
   UI.cubCalculando = true; renderSoon();
   try {
@@ -311,7 +326,7 @@ function cambiarOpcionCub(campo, valor){
   else if (campo === 'por_producto') c.por_producto = !!valor;
   else if (campo === 'flujo') c.flujo = valor;
   else if (campo === 'pallet_modo') c.pallet_camion = valor === 'camion';
-  if (campo === 'pallet_modo'){ UI.cubCam = 0; pedirCalculo(); return; }
+  if (campo === 'pallet_modo'){ UI.cubCam = 0; pedirVista(); return; }
   if (campo === 'modo' || campo === 'carga' || campo === 'destino'){
     // en pallets va con caja master salvo que se indique lo contrario (lo que no completa una caja viaja suelto)
     if (efectivoCub(c).pideCaja && !c.caja_master) c.caja_master = 'CON CAJA MASTER';
@@ -319,7 +334,7 @@ function cambiarOpcionCub(campo, valor){
     if (!efectivoCub(c).pallets && c.vista === 'pallet') c.vista = UI.vistaCamion || 'rampla';
   }
   UI.cubCam = 0;
-  pedirCalculo();
+  campo === 'vista' ? pedirVista() : pedirCalculo();
 }
 function quitarRepartoCub(){
   UI.cubIn.predistribuido = []; UI.cubIn.grupos = []; UI.cubIn.destino = ''; UI.cubIn.modo = /SDA/.test(UI.cubIn.modo) ? 'SDA STOCK' : 'MDA';
@@ -685,12 +700,12 @@ document.addEventListener('click', ev => {
   }
   else if (d.cubVerpal){
     const i = UI.cubIn; if (i.vista !== 'pallet') UI.vistaCamion = i.vista;
-    Object.assign(i, {vista: 'pallet', pallet_n: +d.cubVerpal, pallet_camion: true}); pedirCalculo();
+    Object.assign(i, {vista: 'pallet', pallet_n: +d.cubVerpal, pallet_camion: true}); pedirVista();
     const v = document.querySelector('.visor-caja'); if (v) v.scrollIntoView({block: 'nearest', behavior: 'smooth'});
   }
   else if (d.cubPalsig){
     const lista = (UI.cub && UI.cub.pallets_disponibles) || [], k = lista.indexOf(UI.cub.pallet_visto) + (+d.cubPalsig);
-    if (k >= 0 && k < lista.length){ UI.cubIn.pallet_n = lista[k]; pedirCalculo(); }
+    if (k >= 0 && k < lista.length){ UI.cubIn.pallet_n = lista[k]; pedirVista(); }
   }
   else if (d.cub === 'ir-detalle'){
     ev.preventDefault(); const s = document.getElementById('carga-det'); if (s) s.scrollIntoView({block: 'start', behavior: 'smooth'});
@@ -742,7 +757,7 @@ document.addEventListener('paste', ev => {
 document.addEventListener('change', async ev => {
   const el = ev.target; if (!el.matches || !UI.cubIn) return;
   if (el.matches('[data-cub-cliente]')){ UI.cubIn.cliente = el.value; pedirCalculo(); }
-  else if (el.matches('[data-cub-pallet]')){ UI.cubIn.pallet_n = +el.value; pedirCalculo(); }
+  else if (el.matches('[data-cub-pallet]')){ UI.cubIn.pallet_n = +el.value; pedirVista(); }
   else if (el.matches('[data-cubqty]')){ clearTimeout(_qtyTimer); cambiarQty(+el.dataset.cubqty, el.value); }
   else if (el.matches('[data-cub-aj]')){ await guardarAjustes({[el.dataset.cubAj]: el.dataset.cubAj === 'celda_cm' ? +el.value : el.value}); }
   else if (el.matches('[data-cub-import]') && el.files[0]){ await importarCarga(el); el.value = ''; }

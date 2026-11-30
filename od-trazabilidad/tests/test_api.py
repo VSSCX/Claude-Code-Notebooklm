@@ -1130,9 +1130,7 @@ def test_los_ajustes_a_mano_del_cubicador_libre_se_guardan_y_se_descartan_al_rec
     # volver a calcular descarta los ajustes
     d2 = c.post("/api/cubicaje-libre", json=entrada).json()
     assert "ajustado" not in d2 and len(d2["camiones"]) == 1
-    # un pallet suelto no se ajusta a mano
-    p = c.post("/api/cubicaje-libre", json={**entrada, "vista": "pallet", "caja_master": "SIN CAJA MASTER"}).json()
-    assert c.post("/api/cubicaje-libre/ajustes", json={"visor": p["visor_json"]}).status_code == 422
+    # lo que no es un visor válido se rechaza
     assert c.post("/api/cubicaje-libre/ajustes", json={"visor": "x"}).status_code == 422
 
 
@@ -2271,3 +2269,74 @@ def test_la_maestra_se_vuelve_a_leer_al_forzar(c, monkeypatch, request):
     assert len(leidas) == 1
     actualizador.sincronizar_maestra(forzar=True)    # «Actualizar ahora»: sí
     assert len(leidas) == 2 and maestra.descripciones() == {"1": "uno"}
+
+
+# ---------- Ajustes hechos en la vista de un pallet ----------
+def _libre_en_pallets(c, tmp_path, **extra):
+    from app.config import settings
+    with open(_archivo_medidas(tmp_path, [["900555001", "900555001 CAJA CHICA", 1, 30, 30, 30, 5, "Y", "N", "N", 600, 60]]), "rb") as fh:
+        c.post("/api/medidas/importar", files={"file": ("Base de Medidas.xlsm", fh.read())})
+    plantilla = tmp_path / "p.html"; plantilla.write_text("X __CUBICAJE_JSON__", encoding="utf-8")
+    object.__setattr__(settings, "plantilla_visor", str(plantilla))
+    c.put("/api/clientes/PARIS", json={"pallet": [120, 100, 150]})
+    return c.post("/api/cubicaje-libre", json={"lineas": [{"sku": "900555001", "qty": 150}], "modo": "SDA STOCK", "caja_master": "SIN CAJA MASTER",
+                                               "cliente": "PARIS", "vista": "pallet", "pallet_n": 1, **extra}).json()
+
+
+def test_los_ajustes_de_un_pallet_se_mantienen_al_ver_el_camion(c, tmp_path):
+    import json
+    d = _libre_en_pallets(c, tmp_path)
+    assert d["pallet_visto"] == 1 and len(d["pallets_disponibles"]) >= 3 and not d.get("ajustado")
+    solo = json.loads(d["visor_json"])
+    cam = solo["camiones"][0]
+    assert len(solo["camiones"]) == 1 and cam["tipo"] == "Pallet 1" and cam["pallets"][0]["x"] == 0
+    n0, total0 = len(cam["cajas"]), d["unidades"]
+    # el analista quita tres cajas del pallet y mueve otra
+    cam["cajas"] = cam["cajas"][:-3]
+    cam["cajas"][0]["x"] = round(cam["cajas"][0]["x"] + 1.5, 1)
+    for it in cam["items"]:
+        it["n"] = sum(1 for b in cam["cajas"] if b["cod"] == it["cod"])
+    r = c.post("/api/cubicaje-libre/ajustes", json={"visor": json.dumps(solo)})
+    assert r.status_code == 200, r.text
+    aj = r.json()
+    assert aj["ajustado"] and aj["vista"] == "pallet" and aj["unidades"] == total0 - 3
+    assert len(json.loads(aj["visor_json"])["camiones"][0]["cajas"]) == n0 - 3
+    # al ver el camión no se cubica de nuevo: están los mismos cambios, en su lugar del camión
+    v = c.post("/api/cubicaje-libre/vista", json={"vista": "rampla"})
+    assert v.status_code == 200, v.text
+    camion = v.json()
+    assert camion["vista"] == "rampla" and camion["unidades"] == total0 - 3 and camion["ajustado"]
+    full = json.loads(camion["visor_json"])
+    del1 = [b for k in full["camiones"] for b in k["cajas"] if b.get("pal") == 1]
+    assert len(del1) == n0 - 3 and sum(len(k["cajas"]) for k in full["camiones"]) == total0 - 3
+    assert any(abs(b["x"] - (cam["cajas"][0]["x"] + full["camiones"][0]["pallets"][0]["x"])) < 0.2 for b in del1)      # la movida quedó trasladada a su lugar
+    # y otra vez a un pallet (el mismo y otro): siguen los cambios
+    p1 = c.post("/api/cubicaje-libre/vista", json={"vista": "pallet", "pallet_n": 1}).json()
+    assert len(json.loads(p1["visor_json"])["camiones"][0]["cajas"]) == n0 - 3 and p1["pallet_visto"] == 1
+    p2 = c.post("/api/cubicaje-libre/vista", json={"vista": "pallet", "pallet_n": 2}).json()
+    assert p2["pallet_visto"] == 2 and p2["unidades"] == total0 - 3 and p2["camiones"][0]["tipo"] == "Pallet"
+    # lo guardado es lo mismo al volver a abrir
+    g = c.get("/api/cubicaje-libre").json()
+    assert g["ajustado"] and g["vista"] == "pallet" and g["pallet_visto"] == 2
+    # volver a cubicar (volver a la sugerencia) descarta los ajustes
+    entrada = {"lineas": g["lineas"], "modo": "SDA STOCK", "caja_master": "SIN CAJA MASTER", "cliente": "PARIS", "vista": "rampla"}
+    nuevo = c.post("/api/cubicaje-libre", json=entrada).json()
+    assert "ajustado" not in nuevo and nuevo["unidades"] == total0
+
+
+def test_la_vista_de_una_carga_ajustada_solo_cambia_si_no_hay_que_cubicar_de_nuevo(c, tmp_path):
+    import json
+    d = _libre_en_pallets(c, tmp_path)
+    # sin ajustes la vista se arma cubicando: este endpoint no aplica
+    assert c.post("/api/cubicaje-libre/vista", json={"vista": "rampla"}).status_code == 409
+    solo = json.loads(d["visor_json"])
+    solo["camiones"][0]["cajas"] = solo["camiones"][0]["cajas"][:-1]
+    assert c.post("/api/cubicaje-libre/ajustes", json={"visor": json.dumps(solo)}).status_code == 200
+    # el camión 50 exige armar la carga de otra manera: se rechaza y no toca nada
+    r = c.post("/api/cubicaje-libre/vista", json={"vista": "camion50"})
+    assert r.status_code == 422 and "ajustes a mano" in r.json()["detail"]
+    assert c.get("/api/cubicaje-libre").json()["ajustado"]
+    assert c.post("/api/cubicaje-libre/vista", json={"vista": "otra"}).status_code == 422
+    # ver el camión con «un pallet y todos los del camión» también conserva los cambios
+    t = c.post("/api/cubicaje-libre/vista", json={"vista": "pallet", "pallet_n": 1, "pallet_camion": True}).json()
+    assert t["pallet_camion"] and len(json.loads(t["visor_json"])["camiones"][0]["pallets"]) >= 2

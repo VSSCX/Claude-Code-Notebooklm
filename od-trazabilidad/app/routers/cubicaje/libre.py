@@ -1,4 +1,5 @@
 """Cubicador libre: carga armada a mano, sin pedido ni SAP."""
+import copy
 import uuid
 from pathlib import Path
 
@@ -77,6 +78,14 @@ def cubicaje_desde_pedido(body: dict, s: Session = Depends(get_session)):
     return cubicaje_libre({"lineas": lineas, "cliente": an.get("cliente", ""),
                            "modo": body.get("modo") or "MDA", "vista": body.get("vista") or "rampla",
                            "caja_master": body.get("caja_master") or "", "pedido": numero}, s)
+
+
+def _olvidar_completo(s: Session) -> None:
+    """Si la carga completa guardada ya no corresponde a lo calculado, se descarta."""
+    from ...models import Config
+    c = s.get(Config, "cubicaje_libre_completo")
+    if c is not None:
+        s.delete(c)
 
 
 def _reubicar(p, dx: float, dy: float, dz: float):
@@ -368,6 +377,15 @@ def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
             doc["pallet_resumen"] = next(({"unidades": pp.get("unidades", 0), "bultos": pp.get("bultos", 0), "kilos": pp.get("kilos", 0)}
                                           for cc in doc.get("carga_por_camion") or [] for pp in cc.get("pallets") or []
                                           if pp.get("pallet") == n_pal), None)      # lo que lleva ESE pallet, no toda la carga
+        # La carga completa (camiones y pallets) se guarda aparte: es la que manda, y la vista de un pallet es solo una forma de mirarla.
+        cams_full = [_Cam(numero=c["numero"], tipo=c["tipo"], L=c["L"], w=c["w"], h=c["h"]) for c in doc["camiones"]]
+        if not cams_full:
+            b0 = max(camiones, key=lambda b: b.vol_m3)
+            cams_full = [_Cam(numero=1, tipo=b0.tipo, L=b0.L, w=b0.w, h=b0.h)]
+        por_caja_visor = {**{k: v for x in partes for k, v in x.por_caja.items()}, **por_caja}
+        json_completo = construir_json(placed, cams_full, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo, por_caja=por_caja_visor)
+        doc_completo = copy.deepcopy(doc)
+        doc_completo["vista_base"] = vista
         if vista == "pallet" and not body.get("pallet_camion"):
             # Se aísla el pallet elegido: sus cajas se mueven al origen y se dibuja su tarima
             dx = geo["x"] if geo else 0.0
@@ -403,7 +421,7 @@ def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
                     [_Cam(numero=1, tipo=base_cam.tipo, L=base_cam.L, w=base_cam.w, h=base_cam.h)])
         plantilla = _Path(_st.plantilla_visor).read_text(encoding="utf-8")
         datos_visor = construir_json(placed, cams, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo,
-                                    por_caja={**{k: v for x in partes for k, v in x.por_caja.items()}, **por_caja})
+                                    por_caja=por_caja_visor)
         html = html_visor(plantilla, datos_visor)
         for viejo in carpeta.glob("libre_*.html"):
             viejo.unlink(missing_ok=True)
@@ -412,7 +430,10 @@ def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
         doc["visor"] = f"/visor/{nombre_fs}"
         doc["visor_vivo"] = asegurar_visor_vivo(carpeta, plantilla)
         guardar_datos_visor(carpeta, "libre_datos", datos_visor)
+        guardar_datos_visor(carpeta, "libre_completo", json_completo)
+        domain.guardar_config(s, "cubicaje_libre_completo", doc_completo)
     except Exception as e:  # noqa: BLE001
+        _olvidar_completo(s)
         doc["visor"] = ""
         doc["avisos"] = list(doc["avisos"]) + [f"No se pudo generar el visor: {str(e)[:150]}"]
 
