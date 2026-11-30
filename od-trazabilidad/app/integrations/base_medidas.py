@@ -60,7 +60,7 @@ def filas() -> list[list]:
     if not _lock.acquire(blocking=False):                  # otra petición ya la lee: se usa lo último
         return _estado.get("filas") or []
     try:
-        if _estado.get("filas") is not None and time.time() - _estado["revisado_filas"] < 60:
+        if _estado.get("filas") is not None and time.time() - _estado["revisado_filas"] < max(settings.actualizar_bases_min, 1) * 60:
             return _estado["filas"]
         _estado["revisado_filas"] = time.time()
         try:
@@ -108,7 +108,7 @@ def medidas() -> dict:
     if not _lock.acquire(blocking=False):
         return _estado["datos"]
     try:
-        if time.time() - _estado["revisado"] < 60:          # también tras un fallo: no se reintenta a cada petición
+        if time.time() - _estado["revisado"] < max(settings.actualizar_bases_min, 1) * 60:          # también tras un fallo: no se reintenta a cada petición
             return _estado["datos"]
         _estado["revisado"] = time.time()
         try:

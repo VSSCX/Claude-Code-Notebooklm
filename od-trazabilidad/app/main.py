@@ -28,6 +28,7 @@ async def _vida(_app):
     _respaldo_al_iniciar()
     _rellenar_flujo()
     _sembrar_kits()
+    _iniciar_actualizador()
     yield
 
 
@@ -178,6 +179,16 @@ def _rellenar_flujo():
             log.info("Resumen de flujo creado para %s pedidos", n)
     except Exception as e:  # noqa: BLE001
         log.warning("No se pudo preparar el resumen del flujo: %s", e)
+
+
+def _iniciar_actualizador():
+    """La Base de Medidas y la maestra de la red se revisan solas cada pocos minutos."""
+    from .integrations import actualizador
+    try:
+        if actualizador.iniciar():
+            log.info("Bases de la red: se revisan cada %s min", actualizador.settings.actualizar_bases_min)
+    except Exception as e:  # noqa: BLE001
+        log.warning("No se pudo iniciar la actualización de las bases: %s", e)
 
 
 def _sembrar_kits():

@@ -700,6 +700,7 @@ document.addEventListener('click', ev => {
       if (p && ta) guardarPredist(p.pedido, ta.value); break; }
     case 'cubicar': { const p = Store.get('pedidos', UI.sel);
       if (p) cubicar(p.pedido, opcionesCub(UI.cubicaje[p.pedido] || {})); break; }
+    case 'actualizarBases': actualizarBases(); break;
     case 'cubVolver': pedirCalculo(true); break;
     case 'volverSugerencia': { const p = Store.get('pedidos', UI.sel);
       if (p) cubicar(p.pedido, opcionesCub(UI.cubicaje[p.pedido] || {})); break; }

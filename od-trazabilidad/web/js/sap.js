@@ -496,6 +496,38 @@ async function importarMedidas(input){
     for (const [ped, cb] of Object.entries(UI.cubicaje)) if ((cb.faltantes || []).length && !cb.ajustado) cubicar(ped, {});
   } catch(e){ toast(e.message); }
 }
+/* Las bases que viven en la red (medidas y maestra) se leen solas cada pocos minutos: aquí se ve cómo van y se puede pedir la lectura ya */
+UI.bases = null; UI.basesActualizando = false;
+async function cargarBases(){
+  try { UI.bases = await api('GET', '/bases/estado'); } catch(e){ UI.bases = {error: e.message}; }
+  render();
+}
+async function actualizarBases(){
+  if (UI.basesActualizando) return;
+  UI.basesActualizando = true; render();
+  try {
+    const antes = (UI.medidas || {}).productos || 0;
+    UI.bases = await api('POST', '/bases/actualizar');
+    UI.medidas = null; await cargarMedidas();
+    const nuevos = (UI.bases.productos_medidas || 0) - antes;
+    toast(nuevos > 0 ? `Listo: ${fmt(nuevos)} ${nuevos === 1 ? 'producto nuevo' : 'productos nuevos'} en la Base de Medidas` : 'Listo: todo estaba al día');
+  } catch(e){ toast(e.message); }
+  UI.basesActualizando = false; render();
+}
+function fuentesBases(){
+  const b = UI.bases;
+  if (!b) { setTimeout(cargarBases, 0); return ''; }
+  if (b.error) return `<p class="small"><span class="tag err">Error</span> ${esc(b.error)}</p>`;
+  const fila = (nombre, f, extra) => `<li class="bases-fila"><span class="tag ${f.error ? 'err' : f.revisada ? 'ok' : ''}">${f.error ? 'Sin lectura' : f.revisada ? 'Conectada' : 'Pendiente'}</span>
+    <b>${nombre}</b><span class="small muted">${f.error ? esc(f.error) : f.revisada ? `revisada ${haceDe(f.revisada)}${extra || ''}` : 'se revisa en unos minutos'}</span></li>`;
+  const m = b.medidas, h = b.maestra, ign = (m.ejemplos_ignorados || []);
+  return `<div class="bases-red"><ul>
+      ${fila('Base de Medidas', m, m.leida ? ` · leída ${haceDe(m.leida)}${m.nuevos ? ` · ${fmt(m.nuevos)} nuevos` : ''}` : '')}
+      ${fila('Maestra de homologación', h, h.productos ? ` · ${fmt(h.productos)} productos` : '')}</ul>
+    <button type="button" class="btn sm" data-act="actualizarBases" ${UI.basesActualizando ? 'disabled' : ''}>${UI.basesActualizando ? '<i class="etq-giro chico" style="border-color:rgba(0,0,0,.2);border-top-color:var(--accent)" aria-hidden="true"></i> Actualizando…' : `${ICON.refrescar} Actualizar ahora`}</button>
+    <span class="small muted">${b.cada_min ? `Se revisan solas cada ${b.cada_min} min; solo se leen si el archivo cambió.` : 'La revisión automática está apagada.'}</span>
+    ${m.ignorados ? `<p class="small" style="flex-basis:100%;margin:0"><span class="tag warn">${fmt(m.ignorados)} sin medidas</span> en el archivo, no se cargan${ign.length ? ': ' + esc(ign.slice(0, 5).join(', ')) + (m.ignorados > 5 ? '…' : '') : ''}. Complétales largo, ancho y alto en la Base de Medidas.</p>` : ''}</div>`;
+}
 function seccionMedidas(){
   const m = UI.medidas;
   if (!m) setTimeout(cargarMedidas, 0);
@@ -504,7 +536,8 @@ function seccionMedidas(){
       <h2>Base de Medidas</h2>
       <div class="small muted">${m ? `${fmt(m.productos)} productos${m.ultima_carga ? ' · última carga ' + fmtFecha(m.ultima_carga.slice(0,10)) : ''}` : 'Cargando…'}</div>
     </div><div class="panel-b">
-    <p style="margin-top:0;max-width:72ch">El cubicaje usa estas medidas. Sube <b>Base de Medidas.xlsm</b> cuando cambie: agrega los productos nuevos, actualiza los que cambiaron y deja el resto igual. Si un producto aparece repetido, manda el primero, como en el Excel.</p>
+    <p style="margin-top:0;max-width:72ch">El cubicaje usa estas medidas. La plataforma las lee sola de <b>Base de Medidas.xlsm</b> en la red: cuando alguien agrega un producto, aparece aquí al poco rato. También puedes subir el archivo a mano. Se agregan los productos nuevos, se actualizan los que cambiaron y el resto queda igual. Si un producto aparece repetido, manda el primero, como en el Excel.</p>
+    ${fuentesBases()}
     <div class="row">
       <label class="btn primary">Cargar archivo de medidas<input type="file" accept=".xlsm,.xlsx" data-medidas style="display:none"></label>
       <input type="search" placeholder="Buscar SKU o descripción y Enter" value="${esc(UI.medidasBuscar)}" data-buscarmed style="min-width:220px">

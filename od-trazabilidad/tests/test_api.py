@@ -2204,3 +2204,70 @@ def test_etiquetas_dimarsa_se_cuadran_con_las_entregas(c, monkeypatch):
     assert c.post("/api/etiquetas/dimarsa/cuadrar", json={"filas": filas, "entregas": ["1"]}).status_code == 404
     assert c.post("/api/etiquetas/dimarsa/cuadrar", json={"filas": filas, "entregas": []}).status_code == 422
     assert c.post("/api/etiquetas/dimarsa/cuadrar", json={"filas": [], "entregas": ["8800000001"]}).status_code == 422
+
+
+# ---------- Bases de la red (Base de Medidas y maestra) al día solas ----------
+def _fijar(request, nombre, valor):
+    """Cambia una opción de la configuración (que es de solo lectura) mientras dura la prueba."""
+    from app.config import settings
+    antes = getattr(settings, nombre)
+    object.__setattr__(settings, nombre, valor)
+    request.addfinalizer(lambda: object.__setattr__(settings, nombre, antes))
+
+
+def test_la_base_de_medidas_de_la_red_se_actualiza_sola_cuando_cambia(c, tmp_path, monkeypatch, request):
+    import os
+    import time
+
+    from app.integrations import actualizador
+    ruta = _archivo_medidas(tmp_path, [["900081624", "MDWMT16W", 1, 60, 65, 85, 38.5, "Y", "N", "N", 90, 4]])
+    _fijar(request, "base_medidas", str(ruta))
+    monkeypatch.setitem(actualizador._estado["medidas"], "mtime", None)
+    # primera revisión: la lee e importa
+    st = actualizador.sincronizar_medidas()
+    assert st["error"] == "" and st["nuevos"] == 1 and st["leida"]
+    assert c.get("/api/medidas").json()["productos"] == 1
+    # sin cambios en el archivo: no lo vuelve a leer
+    leida = st["leida"]
+    assert actualizador.sincronizar_medidas()["leida"] == leida
+    # alguien agrega un producto al archivo de la red: aparece en la revisión siguiente (y uno sin medidas se informa)
+    _archivo_medidas(tmp_path, [["900081624", "MDWMT16W", 1, 60, 65, 85, 38.5, "Y", "N", "N", 90, 4],
+                                ["900276671", "COCINA FM5SSC", 1, 62, 66, 90, 40, "Y", "N", "N", 80, 3],
+                                ["900999000", "SIN MEDIDAS", 1, 0, 0, 0, 1, "Y", "N", "N", 0, 0]])
+    os.utime(ruta, (time.time() + 5, time.time() + 5))
+    st = actualizador.sincronizar_medidas()
+    assert st["nuevos"] == 1 and st["ignorados"] == 1 and st["ejemplos_ignorados"] == ["900999000"]
+    assert {m["sku"] for m in c.get("/api/medidas").json()["filas"]} == {"900081624", "900276671"}
+    # una corrección hecha a mano en un producto que no está en el archivo se respeta
+    c.put("/api/medidas/555", json={"descripcion": "A MANO", "largo": 10, "ancho": 10, "alto": 10, "peso": 1})
+    os.utime(ruta, (time.time() + 9, time.time() + 9))
+    actualizador.sincronizar_medidas()
+    assert "555" in {m["sku"] for m in c.get("/api/medidas").json()["filas"]}
+
+
+def test_si_la_red_no_responde_se_sigue_con_lo_ultimo_y_se_dice_por_que(c, tmp_path, request):
+    from app.config import settings
+    from app.integrations import actualizador
+    _fijar(request, "base_medidas", str(tmp_path / "no_existe.xlsm"))
+    st = actualizador.sincronizar_medidas()
+    assert "No se puede abrir" in st["error"]
+    malo = tmp_path / "malo.xlsm"; malo.write_bytes(b"no es un excel")
+    _fijar(request, "base_medidas", str(malo))
+    assert "No se pudo leer" in actualizador.sincronizar_medidas(forzar=True)["error"]
+    # el estado y el botón «Actualizar ahora» responden igual
+    r = c.post("/api/bases/actualizar")
+    assert r.status_code == 200 and r.json()["cada_min"] == settings.actualizar_bases_min and "error" in r.json()["medidas"]
+    assert c.get("/api/bases/estado").status_code == 200
+
+
+def test_la_maestra_se_vuelve_a_leer_al_forzar(c, monkeypatch, request):
+    from app.integrations import actualizador, maestra
+    leidas = []
+    monkeypatch.setattr(maestra, "_leer", lambda ruta: leidas.append(1) or ({"1": "uno"}, {}))
+    _fijar(request, "maestra_homologacion", __file__)
+    maestra._estado.update(mtime=None, revisado=0.0, datos={})
+    actualizador.sincronizar_maestra()
+    actualizador.sincronizar_maestra()               # mismo archivo, sin cambios: no la vuelve a leer sola
+    assert len(leidas) == 1
+    actualizador.sincronizar_maestra(forzar=True)    # «Actualizar ahora»: sí
+    assert len(leidas) == 2 and maestra.descripciones() == {"1": "uno"}

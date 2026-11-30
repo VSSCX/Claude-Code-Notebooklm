@@ -33,6 +33,8 @@ class Settings:
     base_medidas: str = os.getenv(
         "BASE_MEDIDAS",
         r"\\clws0088\userelux\SalesOP\Bases Order Desk\Proyecto de Automatización\Base de Medidas.xlsm")
+    # Cada cuántos minutos se revisan la Base de Medidas y la maestra de homologación en la red (0 = no se revisan solas)
+    actualizar_bases_min: int = int(os.getenv("ACTUALIZAR_BASES_MIN", "10") or 0)
     # Clave de acceso opcional (vacía = sin clave, como hasta ahora)
     clave_acceso: str = os.getenv("CLAVE_ACCESO", "")
 

@@ -1452,3 +1452,8 @@ tr.etq-dif td{background:var(--warn-soft)}
 .etq-card.grupo{border-style:dashed}
 .etq-card.grupo .etq-ini{background:var(--paper-3);color:var(--ink-2)}
 .etq-card.grupo .etq-ini svg{width:22px;height:22px}
+/* bases de la red: cómo van la Base de Medidas y la maestra */
+.bases-red{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin:0 0 14px;padding:10px 12px;border:1px solid var(--hair);border-radius:var(--r);background:var(--paper-2)}
+.bases-red ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;flex:1 1 320px;min-width:0}
+.bases-red .bases-fila{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}
+.bases-red .bases-fila .tag{min-width:84px;justify-content:center}

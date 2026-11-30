@@ -22,7 +22,7 @@ COL_CLIENTE = "NOMBRE CLIENTE"          # con SKU CLIENTE: el código del produc
 COL_SKU_CLIENTE = "SKU CLIENTE"
 COL_ACTIVO = "ACTIVO"
 SIN_CODIGO = ("", "0", "-")             # marcas de «este cliente no tiene código para el producto»
-REVISAR_CADA = 60  # segundos
+REVISAR_CADA = max(settings.actualizar_bases_min, 1) * 60  # segundos; el proceso de fondo la revisa a ese ritmo
 
 _estado = {"mtime": None, "revisado": 0.0, "datos": {}, "homolog": {}, "error": ""}
 _lock = threading.Lock()
@@ -118,6 +118,13 @@ def homologacion(cliente: str = "") -> dict[str, str]:
                 chocan.add(cod)
             todos.setdefault(cod, sku)
     return {c: s for c, s in todos.items() if c not in chocan}
+
+
+def refrescar() -> dict:
+    """Revisa ahora si el archivo cambió (sin esperar el plazo) y lo vuelve a leer solo si es así."""
+    _estado["revisado"] = 0.0
+    descripciones()
+    return estado()
 
 
 def estado() -> dict:
