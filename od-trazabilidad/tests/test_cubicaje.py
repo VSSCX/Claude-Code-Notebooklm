@@ -1052,6 +1052,32 @@ def test_vev_deja_las_cajas_pegadas_sin_espacio_para_empujarlas():
         assert p.y - max(hacia_pared + [0]) < 0.15, (p.cod, p.y)
 
 
+def test_vev_grupos_van_completos_en_un_camion_y_sin_mezclarse():
+    """Cada grupo es un bloque: entra entero en un camión, en su propio tramo, y el que no cabe en uno no se parte."""
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import Posicion, cubicaje_mda
+    cache, pos = _carga_vev(n_prod=36, qty=3)
+    por = {"A": pos[:12], "B": pos[12:24], "C": pos[24:]}
+    todas = [Posicion(sku=p.sku, desc=p.desc, carga=p.carga, pedido=g, fila=i) for g, ps in por.items() for i, p in enumerate(ps)]
+    chico = [Box(L=330, w=245, h=235, tipo="Camión chico")]                    # cada grupo ocupa buena parte del camión
+    r = cubicaje_mda(todas, ["A", "B", "C"], cache, chico, vev=True)
+    assert r.unidades == 36 * 3 and not r.sin_ubicar and len(r.camiones) >= 2
+    for c in range(1, len(r.camiones) + 1):
+        tramos = {}
+        for p in r.placed:
+            if p.container == c:
+                lo, hi = tramos.get(p.ped, (1e9, 0))
+                tramos[p.ped] = (min(lo, p.x), max(hi, p.x + p.oL))
+        orden = sorted(tramos.values())
+        assert all(a[1] <= b[0] + 0.01 for a, b in zip(orden, orden[1:]))      # los tramos de dos grupos nunca se pisan
+    assert {p.container for p in r.placed if p.ped == "A"} and all(len({p.container for p in r.placed if p.ped == g}) == 1 for g in por)
+    # un grupo que no cabe entero en un camión no se carga (ni un pedazo) y se avisa
+    tope = [Box(L=80, w=245, h=235, tipo="Camión mínimo")]
+    r2 = cubicaje_mda(todas, ["A", "B", "C"], cache, tope, vev=True)
+    assert all(not g["cabe"] for g in r2.grupos) and r2.unidades == 0 and r2.sin_ubicar
+    assert any("no cabe entero" in a for a in r2.avisos)
+
+
 def test_vev_respeta_las_restricciones_de_siempre():
     """Lo apilable sube, lo que no se apila va solo en el piso, y nada sale del camión."""
     from app.cubicaje.core import Box

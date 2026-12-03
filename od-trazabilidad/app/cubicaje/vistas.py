@@ -126,15 +126,40 @@ def presentar(completo_doc: dict, full_json: str, vista: str, n_pal: int = 0, pa
 
 def orden_carga(full: dict) -> list[dict]:
     """Para el operador (VeV): los bloques de cada camión en el orden en que se cargan, con dónde queda cada uno medido desde el fondo
-    (junto a la cabina) hacia la puerta. La letra es la del visor y la del PDF."""
+    (junto a la cabina) hacia la puerta. La letra es la del visor y la del PDF. Con varios grupos, primero va todo un grupo y después el
+    siguiente (cada uno en su tramo del camión), y cada fila dice a qué grupo pertenece."""
     filas = []
     for c in full.get("camiones") or []:
         cajas = c.get("cajas") or []
-        for n, it in enumerate(c.get("items") or [], start=1):
-            propias = [b for b in cajas if b["cod"] == it["cod"]]
-            if not propias:
-                continue
-            filas.append({"camion": int(c.get("idx") or 1), "orden": n, "letra": it.get("letra", ""), "color": it.get("color", ""), "sku": it["cod"], "descripcion": it.get("desc", ""),
-                          "unidades": len(propias) * max(int(it.get("m") or 1), 1), "bultos": len(propias),
+        propias_de: dict[tuple[str, str], list[dict]] = {}
+        for b in cajas:
+            propias_de.setdefault((b.get("ped") or "", b["cod"]), []).append(b)
+        pos = {it["cod"]: n for n, it in enumerate(c.get("items") or [])}
+        meta = {it["cod"]: it for it in c.get("items") or []}
+        inicio_grupo: dict[str, float] = {}
+        for (ped, _cod), bs in propias_de.items():
+            inicio_grupo[ped] = min(inicio_grupo.get(ped, 1e18), min(b["x"] for b in bs))
+        claves = sorted(propias_de, key=lambda k: (inicio_grupo[k[0]], pos.get(k[1], 10 ** 6), min(b["x"] for b in propias_de[k])))
+        for n, (ped, cod) in enumerate(claves, start=1):
+            propias, it = propias_de[(ped, cod)], meta.get(cod) or {"cod": cod}
+            filas.append({"camion": int(c.get("idx") or 1), "orden": n, "grupo": ped, "letra": it.get("letra", ""), "color": it.get("color", ""), "sku": cod,
+                          "descripcion": it.get("desc", ""), "unidades": len(propias) * max(int(it.get("m") or 1), 1), "bultos": len(propias),
                           "desde": round(min(b["x"] for b in propias), 1), "hasta": round(max(b["x"] + b["dx"] for b in propias), 1)})
+    return filas
+
+
+def grupos_carga(full: dict) -> list[dict]:
+    """Dónde quedó cada grupo en los camiones (VeV por grupos): de qué punto a cuál, medido desde el fondo, y cuánto lleva."""
+    filas = []
+    for c in full.get("camiones") or []:
+        por: dict[str, list[dict]] = {}
+        meta = {it["cod"]: it for it in c.get("items") or []}
+        for b in c.get("cajas") or []:
+            por.setdefault(b.get("ped") or "", []).append(b)
+        for ped, bs in por.items():
+            filas.append({"grupo": ped, "camion": int(c.get("idx") or 1), "desde": round(min(b["x"] for b in bs), 1),
+                          "hasta": round(max(b["x"] + b["dx"] for b in bs), 1),
+                          "unidades": sum(max(int((meta.get(b["cod"]) or {}).get("m") or 1), 1) for b in bs),
+                          "productos": len({b["cod"] for b in bs})})
+    filas.sort(key=lambda f: (f["camion"], f["desde"]))
     return filas

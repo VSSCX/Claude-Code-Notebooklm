@@ -242,6 +242,10 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
     kits = kits_mod.definiciones(s)
     posiciones = []
     desconocidos = []
+
+    def pedido_de(l: dict) -> str:
+        """VeV: cada plantilla es un grupo y el grupo viaja como «pedido»; así el motor lo trata como un bloque. Sin grupo, todo es uno solo."""
+        return (str(l.get("grupo") or "").strip() or "VeV") if es_vev else str(body.get("pedido") or "LIBRE")
     for i, l in enumerate(lineas):
         sku = domain.norm_sku(l.get("sku"))
         d = cache.get(sku.lower())
@@ -251,14 +255,14 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                 desconocidos += [c for c in faltan_k if c not in desconocidos]
             else:
                 posiciones.append(Posicion(sku=sku, desc=kits[sku].desc or sku, carga=float(l.get("qty") or 0),
-                                           pedido=str(body.get("pedido") or "LIBRE"), fila=i + 1))
+                                           pedido=pedido_de(l), fila=i + 1))
             continue
         if d is None:
             desconocidos.append(sku)
             continue
         posiciones.append(
             Posicion(sku=sku, desc=d.desc or sku, carga=float(l.get("qty") or 0),
-                     pedido=str(body.get("pedido") or "LIBRE"), fila=i + 1))
+                     pedido=pedido_de(l), fila=i + 1))
 
     pre = [FilaPredist(sucursal=str(x.get("sucursal", "")).strip().upper(),
                        sku=domain.norm_sku(x.get("sku")), unidades=float(x.get("qty") or 0))
@@ -279,7 +283,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
     partes = []
     if posiciones:
         entrada = Entrada(cliente=cliente or "SIN CLIENTE", modo=modo, posiciones=posiciones,
-                          pedidos=[str(body.get("pedido") or "LIBRE")], medidas=cache,
+                          pedidos=(list(dict.fromkeys(p.pedido for p in posiciones)) if es_vev else [str(body.get("pedido") or "LIBRE")]), medidas=cache,
                           camiones=camiones,
                           # SDA va con caja master salvo que se indique lo contrario
                           caja_master=caja_efectiva,
@@ -302,6 +306,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
         except (ModoNoPortado, ValueError) as e:
             raise HTTPException(422, str(e)) from e
 
+    grupos_vev = [g for r in partes for g in r.grupos]
     base = _merge_resultados(partes, list(pallet)) if partes else {
         "camiones": [], "filas": [], "filas04": [], "pallets_detalle": [], "placed": [],
         "avisos": [], "sin_medidas": [], "sin_ubicar": {}, "pallet": list(pallet), "unidades": 0}
@@ -361,6 +366,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                     f["unidades"] = f["unidades"] * m
         doc["unidades"] = sum(f["unidades"] for f in (doc.get("filas04") or doc.get("filas") or []))
     doc["por_caja_master"] = por_caja
+    doc["grupos_vev"] = grupos_vev                               # VeV con varios grupos: dónde quedó cada uno, o por qué no cupo
     resumen_carga.anotar(doc, placed)                            # unidades, bultos y kilos por camión y por pallet
     if "PREDISTRIBUIDO" in modo and pre:
         doc["avisos"] = list(doc.get("avisos") or []) + _avisos_reparto(lineas, pre)
@@ -408,7 +414,9 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
         json_completo = construir_json(placed, cams_full, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo, por_caja=por_caja_visor,
                                        secuencia=es_vev)
         if es_vev:                                           # la indicación para el operador: qué bloque va al fondo y cuál a la puerta
-            doc["orden_carga"] = vistas.orden_carga(json.loads(json_completo))
+            completo = json.loads(json_completo)
+            doc["orden_carga"] = vistas.orden_carga(completo)
+            doc["grupos_carga"] = vistas.grupos_carga(completo)
         doc_completo = copy.deepcopy(doc)
         doc_completo["vista_base"] = vista
         if vista == "pallet" and not body.get("pallet_camion"):

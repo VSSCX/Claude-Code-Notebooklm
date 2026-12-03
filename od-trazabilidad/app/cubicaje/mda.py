@@ -75,6 +75,7 @@ class Resultado:
     filas04: list = field(default_factory=list)      # detalle por pallet (modos SDA)
     pallets: list = field(default_factory=list)      # geometría de los pallets para el visor
     por_caja: dict = field(default_factory=dict)     # código de caja master -> unidades que trae cada caja (el visor y los ajustes a mano lo usan)
+    grupos: list = field(default_factory=list)       # VeV con varios grupos: dónde quedó cada uno (o por qué no cupo)
 
     @property
     def unidades(self) -> int:
@@ -230,6 +231,74 @@ def cascada_vev(items: list[Item], lineas_kit, cache, boxes, placed: list[Placem
     return n, cb, av, sm, k
 
 
+def cascada_vev_grupos(items: list[Item], lineas_kit, cache, boxes, placed: list[Placement], grupos: list[str]):
+    """VeV con varios grupos (cada plantilla de SAP es un grupo): cada grupo es un bloque que no se parte ni se mezcla con otro.
+
+    Cada grupo se cubica solo, como un VeV de su propio camión. El que no cabe entero en un camión no se carga (hay que partirlo a mano
+    o usar otro camión): nunca queda una parte en un camión y otra parte en otro. Los grupos que sí caben se reparten entre camiones por largo
+    (primero los más largos) y dentro de un camión cada grupo ocupa su tramo, del fondo a la puerta, sin entrar en el del vecino.
+    Devuelve lo mismo que `cascada_vev` y la lista de grupos con su resultado."""
+    import copy
+
+    cabidos: list[dict] = []
+    info: list[dict] = []
+    avisos: list[str] = []
+    sin_medidas: list[str] = []
+    for g in grupos:
+        its = [i for i in items if i.ped == g]
+        lk = [ln for ln in lineas_kit if ln.pedido == g]
+        if not its and not lk:
+            continue
+        qty0 = [i.qty for i in its]
+        pl: list[Placement] = []
+        n, cb, av, sm, _k = cascada_vev(its, lk, cache, boxes, pl)
+        sin_medidas += [x for x in sm if x not in sin_medidas]
+        avisos += av
+        unid = sum(p.n for p in pl)
+        if n > 1 or any(i.qty > 0 for i in its):
+            for i, q in zip(its, qty0):                            # lo que no entra entero no se carga: vuelve a pendiente
+                i.qty = q
+            info.append({"grupo": g, "cabe": False, "camiones_necesarios": max(n, 1), "unidades": sum(int(i.qty) for i in its),
+                         "productos": len({i.cod for i in its}), "camion": 0})
+            continue
+        if n == 0 or not pl:
+            continue
+        largo = max(p.x + p.oL for p in pl)
+        cabidos.append({"grupo": g, "pl": pl, "largo": largo, "box": cb[1] if len(cb) > 1 else 0, "unidades": unid,
+                        "productos": len({p.cod for p in pl})})
+
+    camiones: list[dict] = []
+    for r in sorted(cabidos, key=lambda x: -x["largo"]):                # primero los más largos: first-fit decreasing
+        cap = boxes[r["box"]].L if 0 <= r["box"] < len(boxes) else boxes[-1].L
+        for c in camiones:
+            if c["usado"] + r["largo"] <= min(cap, c["cap"]) + 0.01:
+                break
+        else:
+            c = {"usado": 0.0, "cap": cap, "box": r["box"], "grupos": []}
+            camiones.append(c)
+        c["grupos"].append(r)
+        c["usado"] += r["largo"]
+    cont_box = [0]
+    for n, c in enumerate(camiones, start=1):
+        cont_box.append(c["box"])
+        desde = 0.0
+        for r in c["grupos"]:
+            for p in r["pl"]:
+                p.container = n
+                p.x = round(p.x + desde, 2)
+                placed.append(p)
+            info.append({"grupo": r["grupo"], "cabe": True, "camion": n, "desde": round(desde, 1), "hasta": round(desde + r["largo"], 1),
+                         "unidades": r["unidades"], "productos": r["productos"]})
+            desde += r["largo"]
+    orden = {g: i for i, g in enumerate(grupos)}
+    info.sort(key=lambda x: (x["camion"] == 0, x["camion"], x.get("desde", 0), orden.get(x["grupo"], 0)))
+    for x in info:
+        if not x["cabe"]:
+            avisos.append(f"El grupo «{x['grupo']}» no cabe entero en un camión (necesita {x['camiones_necesarios']}): no se carga. "
+                          "Un grupo no se parte entre camiones; sepáralo en dos plantillas o cámbialo de camión.")
+    return len(camiones), cont_box, avisos, sin_medidas, info
+
+
 def construir_items(posiciones: list[Posicion], pedidos: list[str], cache: dict[str, Dims],
                     pasa_filtro=None) -> tuple[list[Item], list[str], list[str], list[str]]:
     """Lee 02_Posiciones pedido por pedido y ordena por volumen DESC dentro de cada pedido."""
@@ -351,8 +420,14 @@ def cubicaje_mda(posiciones: list[Posicion], pedidos: list[str], cache: dict[str
 
     placed: list[Placement] = []
     if vev:
-        n_cont, cont_box, av_kit, sm_kit, _k = cascada_vev(items, lineas_kit, cache, boxes, placed)
-        res.avisos.append("VeV: cada producto va junto, en un bloque, y los bloques se acomodan para ocupar el menor largo posible.")
+        grupos = [g for g in pedidos if any(i.ped == g for i in items) or any(ln.pedido == g for ln in lineas_kit)]
+        if len(grupos) > 1:
+            n_cont, cont_box, av_kit, sm_kit, res.grupos = cascada_vev_grupos(items, lineas_kit, cache, boxes, placed, grupos)
+            res.avisos.append("VeV por grupos: cada grupo va completo en un camión, sin mezclar productos con otro grupo; dentro de cada grupo, "
+                              "cada producto va junto en un bloque.")
+        else:
+            n_cont, cont_box, av_kit, sm_kit, _k = cascada_vev(items, lineas_kit, cache, boxes, placed)
+            res.avisos.append("VeV: cada producto va junto, en un bloque, y los bloques se acomodan para ocupar el menor largo posible.")
     else:
         n_cont, cont_box, av_kit, sm_kit = cascada_con_kits(items, lineas_kit, cache, boxes, restricciones_mda(por_producto), placed)
     res.avisos += av_kit

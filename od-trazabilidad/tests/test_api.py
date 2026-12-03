@@ -2386,12 +2386,41 @@ def test_el_cubicador_vev_lee_el_excel_de_la_carga(c, tmp_path):
     for s, q in [(skus[0], 1), (skus[1], 2), (skus[0], 3), (skus[2], 1)]:
         ws.append([s, q, None, None])
     ruta = tmp_path / "carga.xlsx"; wb.save(ruta)
-    r = c.post("/api/cubicaje-vev/importar", files={"file": ("carga.xlsx", ruta.read_bytes())})
+    r = c.post("/api/cubicaje-vev/leer", files={"file": ("carga.xlsx", ruta.read_bytes())})
     assert r.status_code == 200, r.text
     d = r.json()
     assert {l["sku"]: l["qty"] for l in d["lineas"]} == {skus[0]: 4, skus[1]: 2, skus[2]: 1}      # las filas repetidas se suman
-    assert d["unidades"] == 7 and d["vev"] and d["lectura"]["leidas"] == 4
-    assert c.post("/api/cubicaje-vev/importar", files={"file": ("vacio.xlsx", b"no es excel")}).status_code == 422
+    assert d["lectura"]["leidas"] == 4 and "camiones" not in d                                       # solo lee: cubicar lo hace la pantalla
+    assert c.post("/api/cubicaje-vev/leer", files={"file": ("vacio.xlsx", b"no es excel")}).status_code == 422
+
+
+def test_el_cubicador_vev_cubica_cada_plantilla_como_un_grupo(c, tmp_path):
+    """Cada plantilla es un grupo: no se mezclan productos entre grupos y ningún grupo se parte entre camiones."""
+    import json
+    skus = _medidas_vev(c, tmp_path)
+    g1 = [{"sku": s, "qty": 2, "grupo": "Grupo_100"} for s in skus[:5]]
+    g2 = [{"sku": s, "qty": 1, "grupo": "Grupo_200"} for s in skus[3:9]]           # comparte productos con el grupo 1
+    d = c.post("/api/cubicaje-vev", json={"lineas": g1 + g2, "vista": "rampla"}).json()
+    assert d["unidades"] == 10 + 6 and not d["sin_ubicar"]
+    cajas = [b for cam in json.loads(d["visor_json"])["camiones"] for b in cam["cajas"]]
+    assert {b["ped"] for b in cajas} == {"Grupo_100", "Grupo_200"}
+    tramo = {g: (min(b["x"] for b in cajas if b["ped"] == g), max(b["x"] + b["dx"] for b in cajas if b["ped"] == g)) for g in ("Grupo_100", "Grupo_200")}
+    a, b = sorted(tramo.values())
+    assert a[1] <= b[0] + 0.01                                                      # un grupo termina antes de que empiece el otro
+    assert {f["grupo"] for f in d["grupos_carga"]} == {"Grupo_100", "Grupo_200"}
+    assert {f["grupo"] for f in d["orden_carga"]} == {"Grupo_100", "Grupo_200"}
+    assert all(g["cabe"] for g in d["grupos_vev"])
+
+
+def test_un_grupo_vev_que_no_cabe_en_un_camion_no_se_parte(c, tmp_path):
+    skus = _medidas_vev(c, tmp_path)
+    grande = [{"sku": s, "qty": 400, "grupo": "Enorme"} for s in skus]
+    chico = [{"sku": skus[0], "qty": 1, "grupo": "Chico"}]
+    d = c.post("/api/cubicaje-vev", json={"lineas": grande + chico, "vista": "camion50"}).json()
+    por = {g["grupo"]: g for g in d["grupos_vev"]}
+    assert por["Chico"]["cabe"] and not por["Enorme"]["cabe"] and por["Enorme"]["camiones_necesarios"] > 1
+    assert all(f["grupo"] == "Chico" for f in d["grupos_carga"])                      # del grupo grande no se carga ni un pedazo
+    assert any("Enorme" in a and "no cabe" in a for a in d["avisos"])
 
 
 def test_los_ajustes_a_mano_del_cubicador_vev_se_guardan_aparte(c, tmp_path):
