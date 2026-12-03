@@ -1036,6 +1036,22 @@ def test_vev_junta_cada_producto_y_no_gasta_camion_en_huecos():
     assert any("VeV" in a for a in vev.avisos)
 
 
+def test_vev_deja_las_cajas_pegadas_sin_espacio_para_empujarlas():
+    """Ninguna caja del piso puede deslizarse hacia el fondo ni hacia la pared: quedan pegadas a lo que ya hay."""
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import cubicaje_mda
+    cache, pos = _carga_vev()
+    r = cubicaje_mda(pos, ["VeV"], cache, [Box(L=1540, w=245, h=235, tipo="Rampla 53")], vev=True)
+    for p in r.placed:
+        if p.z > 0.5:
+            continue
+        otras = [q for q in r.placed if q is not p and q.z < p.z + p.oH - 0.01]
+        hacia_fondo = [q.x + q.oL for q in otras if q.y < p.y + p.oW - 0.01 and q.y + q.oW > p.y + 0.01 and q.x + q.oL <= p.x + 0.01]
+        hacia_pared = [q.y + q.oW for q in otras if q.x < p.x + p.oL - 0.01 and q.x + q.oL > p.x + 0.01 and q.y + q.oW <= p.y + 0.01]
+        assert p.x - max(hacia_fondo + [0]) < 0.15, (p.cod, p.x)
+        assert p.y - max(hacia_pared + [0]) < 0.15, (p.cod, p.y)
+
+
 def test_vev_respeta_las_restricciones_de_siempre():
     """Lo apilable sube, lo que no se apila va solo en el piso, y nada sale del camión."""
     from app.cubicaje.core import Box

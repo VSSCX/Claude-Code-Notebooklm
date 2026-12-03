@@ -337,6 +337,8 @@ def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Re
         if r is None:
             break
         bx, by, bz, bOL, bOW, bOH, bcx, bcy = r
+        if restric.ventanaVeV >= 0:
+            bx, by = _pegar(it, restric, est, bx, by, bz, bcx, bcy, bOL, bOW)
         if restric.ventanaVeV >= 0 and restric.juntarVeV:
             ancla = (bx, by, bcx, bcy)
         if it.apilable and restric.usaApilable and not restric.capas:
@@ -368,6 +370,31 @@ def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Re
             _agregar_cand(est, bx, by + bcy)
             _agregar_cand(est, bx, by)
             _podar_cand(est, ch)
+
+
+def _pegar(it: Item, restric: Restric, est: _Estado, gx: int, gy: int, z: float, cx: int, cy: int, oL: float, oW: float) -> tuple[int, int]:
+    """VeV: desliza la caja hacia el fondo y hacia la pared mientras el camino esté libre, para que quede pegada a lo que ya hay.
+
+    Cada paso de una celda solo vale si la caja sigue apoyada al mismo nivel (nada más alto en el camino, mismo soporte de siempre);
+    así lo que se desliza es lo que un operador puede empujar sin levantar nada."""
+    hm = est.hm
+    def sirve(x: int, y: int) -> bool:
+        if x < 0 or y < 0:
+            return False
+        v = hm[x:x + cx, y:y + cy]
+        if v.shape != (cx, cy) or abs(float(v.max()) - z) > EPS:
+            return False
+        return _soporte_ok(it, restric, est, x, y, cx, cy, z, oL, oW)
+    movido = True
+    while movido:
+        movido = False
+        while sirve(gx - 1, gy):
+            gx -= 1
+            movido = True
+        while sirve(gx, gy - 1):
+            gy -= 1
+            movido = True
+    return gx, gy
 
 
 def _orientaciones(L: float, w: float, h: float, inc: bool, rot: bool) -> list[tuple]:

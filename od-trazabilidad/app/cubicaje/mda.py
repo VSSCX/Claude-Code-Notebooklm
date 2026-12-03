@@ -106,6 +106,100 @@ def restricciones_vev(ventana: int) -> Restric:
     return r
 
 
+def _tope(p: Placement) -> float:
+    return p.z + p.n * p.oH
+
+
+def _solapan(a0: float, a1: float, b0: float, b1: float) -> bool:
+    return a0 < b1 - 0.01 and b0 < a1 - 0.01
+
+
+def _en_planta(p: Placement, q: Placement) -> bool:
+    return _solapan(p.x, p.x + p.oL, q.x, q.x + q.oL) and _solapan(p.y, p.y + p.oW, q.y, q.y + q.oW)
+
+
+def _grupo_que_se_mueve(ps: list[Placement], p: Placement) -> list[Placement] | None:
+    """`p` más todo lo que descansa sobre él; None si algo de arriba también se apoya en otra cosa (no se puede empujar solo)."""
+    grupo = [p]
+    ids = {id(p)}
+    i = 0
+    while i < len(grupo):
+        m = grupo[i]
+        i += 1
+        for q in ps:
+            if id(q) in ids or abs(q.z - _tope(m)) >= 0.5 or not _en_planta(m, q):
+                continue
+            ids.add(id(q))
+            grupo.append(q)
+    for q in grupo[1:]:
+        if any(id(r) not in ids and abs(_tope(r) - q.z) < 0.5 and _en_planta(r, q) for r in ps):
+            return None
+    return grupo
+
+
+def _mover_pegando(ps: list[Placement], p: Placement, eje: str) -> bool:
+    """Desliza `p` (con lo que lleva encima) hacia el fondo (eje x) o hacia la pared (eje y) hasta tocar lo que tenga delante."""
+    grupo = _grupo_que_se_mueve(ps, p)
+    if grupo is None:
+        return False
+    ids = {id(m) for m in grupo}
+    d = min(m.x if eje == "x" else m.y for m in grupo)
+    for m in grupo:
+        mc = m.x if eje == "x" else m.y
+        for b in ps:
+            if id(b) in ids or not _solapan(m.z, _tope(m), b.z, _tope(b)):
+                continue
+            if eje == "x":
+                if _solapan(m.y, m.y + m.oW, b.y, b.y + b.oW) and b.x + b.oL <= mc + 0.01:
+                    d = min(d, mc - (b.x + b.oL))
+            elif _solapan(m.x, m.x + m.oL, b.x, b.x + b.oL) and b.y + b.oW <= mc + 0.01:
+                d = min(d, mc - (b.y + b.oW))
+    if d < 0.05:
+        return False
+    if p.z > 0.5:
+        # una caja de arriba solo se corre mientras siga apoyada en lo mismo que la sostenía (al menos 97 % de su base)
+        antes = [r for r in ps if abs(_tope(r) - p.z) < 0.5 and _en_planta(r, p)]
+        area = p.oL * p.oW
+
+        def apoyo() -> float:
+            return sum(max(0.0, min(p.x + p.oL, r.x + r.oL) - max(p.x, r.x)) * max(0.0, min(p.y + p.oW, r.y + r.oW) - max(p.y, r.y)) for r in antes) / area
+        while d >= 0.5:
+            for m in grupo:
+                if eje == "x":
+                    m.x -= d
+                else:
+                    m.y -= d
+            if apoyo() >= 0.97 and all(r in antes for r in ps if abs(_tope(r) - p.z) < 0.5 and _en_planta(r, p)):
+                return True
+            for m in grupo:
+                if eje == "x":
+                    m.x += d
+                else:
+                    m.y += d
+            d /= 2
+        return False
+    for m in grupo:
+        if eje == "x":
+            m.x = round(m.x - d, 2)
+        else:
+            m.y = round(m.y - d, 2)
+    return True
+
+
+def compactar_vev(pl: list[Placement]) -> None:
+    """Pega las cajas de verdad: la grilla del cálculo redondea cada caja hacia arriba y entre una y otra queda hasta una celda de aire.
+    Aquí cada caja se corre en centímetros exactos hacia el fondo y hacia la pared hasta tocar a la vecina, como se acomoda una carga real."""
+    for c in sorted({p.container for p in pl}):
+        ps = [p for p in pl if p.container == c]
+        for _ in range(6):
+            cambio = False
+            for eje in ("x", "y"):
+                for p in sorted(ps, key=lambda q: (q.z, q.x, q.y)):
+                    cambio |= _mover_pegando(ps, p, eje)
+            if not cambio:
+                break
+
+
 def cascada_vev(items: list[Item], lineas_kit, cache, boxes, placed: list[Placement]):
     """Cascada de camiones en modo VeV. Devuelve lo mismo que `cascada_con_kits` y la ventana elegida.
 
@@ -131,6 +225,7 @@ def cascada_vev(items: list[Item], lineas_kit, cache, boxes, placed: list[Placem
     _, n, _, k, its, pl, cb, av, sm = elegido
     for orig, nuevo in zip(items, its):
         orig.qty = nuevo.qty
+    compactar_vev(pl)
     placed.extend(pl)
     return n, cb, av, sm, k
 
