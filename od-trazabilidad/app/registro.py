@@ -188,6 +188,7 @@ RUTAS = [
     ("PUT", r"^/api/conexion$", "datos", "Cambió la conexión a SQL Server", 0),
     ("POST", r"^/api/conexion/probar$", "datos", "Probó la conexión a SQL Server", 0),
     ("POST", r"^/api/bases/actualizar$", "datos", "Actualizó las bases desde SQL Server", 0),
+    ("POST", r"^/api/bases-red/actualizar$", "datos", "Leyó la Base de Medidas y la maestra desde la red", 0),
     ("POST", r"^/api/respaldos$", "datos", "Hizo un respaldo", 0),
     ("POST", r"^/api/paquetes$", "datos", "Cargó un paquete de datos", 0),
     ("PUT", r"^/api/config/([\w:.-]+)$", "datos", "Guardó la configuración {0}", 1),

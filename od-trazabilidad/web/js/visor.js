@@ -36,6 +36,7 @@ const Visor = {
     const k = f.dataset.visor;
     if (this.edit[k]) return this.edit[k];                 // lo que el analista dejó en el 3D manda mientras se guarda
     if (k === 'libre') return (UI.cub && UI.cub.visor_json) || camionVacioJSON((UI.cubIn || {}).vista);
+    if (k === 'vev') return (UI.vev.doc && UI.vev.doc.visor_json) || camionVacioJSON(UI.vev.vista);
     if (k.startsWith('pedido:')){ const cb = UI.cubicaje[k.slice(7)]; return cb && cb.visor_json; }
     if (k.startsWith('entrega:')){ const d = UI.cubEnt[k.slice(8)]; return d && d.visor_json; }
     return null;
@@ -54,7 +55,7 @@ const Visor = {
       this.mandar({tipo: 'od-visor-color', suc: this.color === 'suc'}, f);
       if (this.libre) this.mandar({tipo: 'od-visor-libre', on: true}, f);
       const libre = f.dataset.visor === 'libre';
-      this.camion(libre ? UI.cubCam : f.dataset.visor.startsWith('entrega:') ? 0 : (UI.pedCam[f.dataset.visor.slice(7)] || 0), f);
+      this.camion(libre ? UI.cubCam : f.dataset.visor === 'vev' ? UI.vev.cam : f.dataset.visor.startsWith('entrega:') ? 0 : (UI.pedCam[f.dataset.visor.slice(7)] || 0), f);
       if (libre) this.mandar({tipo: 'od-visor-filtro', cod: UI.cubFiltro || null}, f);       // el visor limpia su filtro al recibir datos
     }
   },
@@ -74,6 +75,10 @@ const Visor = {
       const c = UI.cub || {};
       if (!(c.camiones && c.camiones.length)) return 'todavía no hay carga cubicada';
       return UI.cubCalculando ? 'se está calculando' : '';
+    }
+    if (k === 'vev'){
+      if (!(UI.vev.doc && UI.vev.doc.camiones && UI.vev.doc.camiones.length)) return 'todavía no hay carga cubicada';
+      return UI.vev.calculando ? 'se está calculando' : '';
     }
     if (k.startsWith('pedido:')){
       const cb = UI.cubicaje[k.slice(7)];
@@ -107,9 +112,9 @@ const Visor = {
     while (sig){
       this.pend[k] = null;
       try {
-        const libre = k === 'libre', n = libre ? '' : k.slice(7);
-        const doc = await api('POST', libre ? '/cubicaje-libre/ajustes' : `/cubicaje/${encodeURIComponent(n)}/ajustes`, {visor: sig});
-        if (libre) UI.cub = {...UI.cub, ...doc}; else UI.cubicaje[n] = {...UI.cubicaje[n], ...doc};
+        const libre = k === 'libre', vev = k === 'vev', n = libre || vev ? '' : k.slice(7);
+        const doc = await api('POST', libre ? '/cubicaje-libre/ajustes' : vev ? '/cubicaje-vev/ajustes' : `/cubicaje/${encodeURIComponent(n)}/ajustes`, {visor: sig});
+        if (libre) UI.cub = {...UI.cub, ...doc}; else if (vev) UI.vev.doc = {...UI.vev.doc, ...doc}; else UI.cubicaje[n] = {...UI.cubicaje[n], ...doc};
         if (!this.pend[k]){ delete this.edit[k]; this.enviado.set(f, sig); }
       } catch(e){
         toast(e.message);
@@ -148,6 +153,7 @@ window.addEventListener('message', ev => {
   if (ev.origin === location.origin && m && m.tipo === 'od-visor-camion-actual'){          // el analista cambió de camión dentro del 3D
     const f = Visor.frames().find(x => x.contentWindow === ev.source), k = f && f.dataset.visor, i = +m.idx || 0;
     if (k === 'libre' && UI.cubCam !== i){ UI.cubCam = i; render(); }
+    else if (k === 'vev' && UI.vev.cam !== i){ UI.vev.cam = i; render(); }
     else if (k && k.startsWith('pedido:') && (UI.pedCam[k.slice(7)] || 0) !== i){ UI.pedCam[k.slice(7)] = i; render(); }
     return;
   }

@@ -42,17 +42,22 @@ def faltantes_libre(s: Session = Depends(get_session)):
 
 @router.get("/cubicaje-libre")
 def get_cubicaje_libre(s: Session = Depends(get_session)):
+    return carga_guardada(s, "libre")
+
+
+def carga_guardada(s: Session, espacio: str = "libre") -> dict:
+    """La última carga cubicada de un espacio (cubicador libre o VeV), con su visor listo para abrirse."""
     import json as _json
 
     from ...models import Config
-    c = s.get(Config, "cubicaje_libre")
-    doc = _json.loads(c.valor) if c else {"lineas": [], "cliente": "", "modo": "MDA",
-                                          "vista": "rampla"}
+    clave_doc, nombre_visor = ESPACIOS[espacio]
+    c = s.get(Config, clave_doc)
+    doc = _json.loads(c.valor) if c else {"lineas": [], "cliente": "", "modo": "MDA", "vista": "rampla"}
     if doc.get("camiones") and "carga_por_camion" not in doc:
         resumen_carga.anotar(doc)             # cubicajes guardados antes de que existiera el resumen
     doc["visor_vivo"] = _visor_vivo()        # la página abre el visor antes del primer cálculo
     if doc["visor_vivo"] and doc.get("lineas"):
-        doc["visor_json"] = _datos_visor("libre_datos")
+        doc["visor_json"] = _datos_visor(f"{nombre_visor}_datos")
         resumen_carga.completar_kilos(doc)
     return doc
 
@@ -80,10 +85,10 @@ def cubicaje_desde_pedido(body: dict, s: Session = Depends(get_session)):
                            "caja_master": body.get("caja_master") or "", "pedido": numero}, s)
 
 
-def _olvidar_completo(s: Session) -> None:
+def _olvidar_completo(s: Session, clave_doc: str = "cubicaje_libre") -> None:
     """Si la carga completa guardada ya no corresponde a lo calculado, se descarta."""
     from ...models import Config
-    c = s.get(Config, "cubicaje_libre_completo")
+    c = s.get(Config, f"{clave_doc}_completo")
     if c is not None:
         s.delete(c)
 
@@ -167,12 +172,21 @@ def _avisos_reparto(lineas: list, pre: list) -> list[str]:
     return av
 
 
+ESPACIOS = {"libre": ("cubicaje_libre", "libre"), "vev": ("cubicaje_vev", "vev")}      # espacio -> (clave guardada, nombre de sus archivos del visor)
+
+
 @router.post("/cubicaje-libre")
 def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
-    """Cubica una carga armada a mano: sin pedido, sin SAP.
+    return cubicar_carga(body, s, "libre")
+
+
+def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
+    """Cubica una carga armada a mano: sin pedido, sin SAP. El cubicador libre y el cubicador VeV usan lo mismo, cada uno con su carga guardada.
 
     Con reparto por sucursal (predistribuido), las unidades por SKU son el tope de carga.
     """
+    clave_doc, nombre_visor = ESPACIOS[espacio]
+    es_vev = espacio == "vev"
     from datetime import date as _date
 
     from ...cubicaje.datos import cargar_cache_dims, leer_camiones
@@ -187,6 +201,10 @@ def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
     modo_elegido = str(body.get("modo") or "MDA").strip().upper()        # lo que eligió el usuario, antes de Destino y de la vista
     modo = resolver_destino(str(body.get("modo") or "MDA").strip().upper(), body.get("destino"))
     vista = str(body.get("vista") or "rampla").strip().lower()
+    if es_vev:                                   # VeV: siempre MDA (a piso), en rampla o camión 50
+        modo, modo_elegido, vista = "MDA", "MDA", ("camion50" if vista == "camion50" else "rampla")
+        body = {**body, "modo": "MDA", "piso_pallet": "", "destino": "", "predistribuido": [], "grupos": [], "por_producto": False, "pedido": "VeV"}
+        piso_elegido = ""
     lineas = [x for x in (body.get("lineas") or []) if str(x.get("sku", "")).strip()]
 
     ajustes = _aplicar_ajustes(s)
@@ -213,6 +231,8 @@ def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
         camiones = leer_camiones([list(camiones_vista(s)["rampla"])])
     elif vista == "camion50":
         camiones = leer_camiones([list(camiones_vista(s)["camion50"])])
+    elif es_vev:                                 # VeV: el camión que se eligió, sin mezclar con otros tipos
+        camiones = leer_camiones([list(camiones_vista(s)["rampla"])])
     else:
         # Con la rampla elegida se cubica como en un pedido: ramplas mientras haga falta y un camión 50 para lo que sobra
         camiones = leer_camiones(camiones_defecto(s))
@@ -263,7 +283,7 @@ def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
                           caja_master=caja_efectiva,
                           piso_pallet=str(body.get("piso_pallet") or ""),
                           mezclar_pallets=mezcla,
-                          mda_por_producto=bool(body.get("por_producto")),
+                          mda_por_producto=bool(body.get("por_producto")), vev=es_vev,
                           calefones=_calefones_de(cliente, s), predistribuido=pre, pallet=pallet,
                           hibrido=regla.hibrido if regla else None,
                           pallet_por_producto=bool(regla.pallet_por_producto) if regla else False,
@@ -316,7 +336,7 @@ def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
                             "largo": d.L, "ancho": d.w, "alto": d.h,
                             "apilable": d.apilable, "peso": d.peso,
                             "letra": letra, "color": color}
-    doc = {**base, "cliente": cliente, "modo": modo_elegido, "vista": vista, "lineas": lineas,
+    doc = {**base, "vev": es_vev, "cliente": cliente, "modo": modo_elegido, "vista": vista, "lineas": lineas,
            "detalle_lineas": detalle,
            "caja_master": caja_efectiva, "piso_pallet": piso_elegido, "mezclar_pallets": mezcla, "mda_por_producto": bool(body.get("por_producto")),
            "flujo": flujo,
@@ -423,21 +443,21 @@ def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
         datos_visor = construir_json(placed, cams, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo,
                                     por_caja=por_caja_visor)
         html = html_visor(plantilla, datos_visor)
-        for viejo in carpeta.glob("libre_*.html"):
+        for viejo in carpeta.glob(f"{nombre_visor}_*.html"):
             viejo.unlink(missing_ok=True)
-        nombre_fs = f"libre_{uuid.uuid4().hex[:8]}.html"
+        nombre_fs = f"{nombre_visor}_{uuid.uuid4().hex[:8]}.html"
         (carpeta / nombre_fs).write_text(html, encoding="utf-8")
         doc["visor"] = f"/visor/{nombre_fs}"
         doc["visor_vivo"] = asegurar_visor_vivo(carpeta, plantilla)
-        guardar_datos_visor(carpeta, "libre_datos", datos_visor)
-        guardar_datos_visor(carpeta, "libre_completo", json_completo)
-        domain.guardar_config(s, "cubicaje_libre_completo", doc_completo)
+        guardar_datos_visor(carpeta, f"{nombre_visor}_datos", datos_visor)
+        guardar_datos_visor(carpeta, f"{nombre_visor}_completo", json_completo)
+        domain.guardar_config(s, f"{clave_doc}_completo", doc_completo)
     except Exception as e:  # noqa: BLE001
-        _olvidar_completo(s)
+        _olvidar_completo(s, clave_doc)
         doc["visor"] = ""
         doc["avisos"] = list(doc["avisos"]) + [f"No se pudo generar el visor: {str(e)[:150]}"]
 
-    domain.guardar_config(s, "cubicaje_libre", doc)             # sin visor_json: va en su archivo
+    domain.guardar_config(s, clave_doc, doc)                    # sin visor_json: va en su archivo
     _commit(s)
     if doc.get("visor_vivo"):
         doc["visor_json"] = datos_visor

@@ -984,3 +984,69 @@ def test_un_pallet_mixto_tambien_se_arma_por_capas():
     # ninguna caja arranca en un nivel de arriba mientras el piso todavía tiene lugar para ella
     alto_piso = max(p.z for p in plc if p.z == 0) if any(p.z == 0 for p in plc) else 0
     assert any(p.z == 0 for p in plc) and all(p.n == 1 for p in plc)
+
+
+# ---------- VeV (venta en verde): un bloque por producto, bloques acomodados entre sí ----------
+def _carga_vev(n_prod=40, qty=3):
+    from app.cubicaje.datos import Dims
+    from app.cubicaje.mda import Posicion
+    cache, pos = {}, []
+    for i in range(n_prod):
+        L, w, h = 60 + (i % 5) * 4, 50 + (i % 4) * 5, 40 + (i % 7) * 12
+        cache[f"p{i:02d}"] = Dims(L=L, w=w, h=h, apilable=True, inclinable=False, rotable=False, piezas=1, desc=f"P{i:02d}",
+                                  max_camion=0, max_pallet=0, peso=8.0 + i % 6)
+        pos.append(Posicion(sku=f"p{i:02d}", desc=f"P{i:02d}", carga=qty, pedido="VeV", fila=i + 1))
+    return cache, pos
+
+
+def _trozos_por_producto(res):
+    """Cuántos grupos separados forma cada producto (1 = todas sus unidades juntas)."""
+    from collections import defaultdict
+    por = defaultdict(list)
+    for p in res.placed:
+        por[(p.container, p.cod)].append(p)
+    def grupos(ps):
+        gs = []
+        for p in sorted(ps, key=lambda q: (q.x, q.y)):
+            for g in gs:
+                if any(p.x <= q.x + q.oL + 1 and p.x + p.oL >= q.x - 1 and p.y <= q.y + q.oW + 1 and p.y + p.oW >= q.y - 1 for q in g):
+                    g.append(p)
+                    break
+            else:
+                gs.append([p])
+        return len(gs)
+    return [grupos(v) for v in por.values() if sum(p.n for p in v) > 1]
+
+
+def test_vev_junta_cada_producto_y_no_gasta_camion_en_huecos():
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import cubicaje_mda
+    cache, pos = _carga_vev()
+    rampla = [Box(L=1540, w=245, h=235, tipo="Rampla 53")]
+    mezcla = cubicaje_mda(pos, ["VeV"], cache, rampla)
+    por_prod = cubicaje_mda(pos, ["VeV"], cache, rampla, por_producto=True)
+    vev = cubicaje_mda(pos, ["VeV"], cache, rampla, vev=True)
+    total = 40 * 3
+    assert vev.unidades == total and not vev.sin_ubicar
+    # «por producto» deja un tajo del camión para cada producto: no alcanza un camión; VeV sí cabe en uno solo
+    assert len(por_prod.camiones) > 1 and len(vev.camiones) == 1
+    # y los productos quedan más juntos que en la mezcla libre (donde se reparten por todos los huecos)
+    juntos, mezclados = _trozos_por_producto(vev), _trozos_por_producto(mezcla)
+    assert sum(juntos) / len(juntos) < sum(mezclados) / len(mezclados) and max(juntos) <= 3
+    assert any("VeV" in a for a in vev.avisos)
+
+
+def test_vev_respeta_las_restricciones_de_siempre():
+    """Lo apilable sube, lo que no se apila va solo en el piso, y nada sale del camión."""
+    from app.cubicaje.core import Box
+    from app.cubicaje.datos import Dims
+    from app.cubicaje.mda import Posicion, cubicaje_mda
+    cache = {"frag": Dims(L=70, w=60, h=100, apilable=False, inclinable=False, rotable=False, piezas=1, desc="F", max_camion=0, max_pallet=0, peso=30),
+             "caja": Dims(L=40, w=40, h=30, apilable=True, inclinable=False, rotable=False, piezas=1, desc="C", max_camion=0, max_pallet=0, peso=5)}
+    pos = [Posicion(sku="frag", desc="F", carga=6, pedido="VeV", fila=1), Posicion(sku="caja", desc="C", carga=30, pedido="VeV", fila=2)]
+    r = cubicaje_mda(pos, ["VeV"], cache, [Box(L=1540, w=245, h=235, tipo="Rampla 53")], vev=True)
+    assert r.unidades == 36 and len(r.camiones) == 1
+    for p in r.placed:
+        assert p.x + p.oL <= 1540 + 0.5 and p.y + p.oW <= 245 + 0.5 and p.z + p.n * p.oH <= 235 + 0.5
+        if p.cod == "frag":
+            assert p.z == 0 and p.n == 1                    # lo que no se apila va en el piso, de a una

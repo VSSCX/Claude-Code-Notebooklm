@@ -92,6 +92,49 @@ def restricciones_mda(por_producto: bool = False) -> Restric:
                    bloquePorProducto=por_producto)
 
 
+# VeV (venta en verde): muchos productos distintos con pocas unidades cada uno. Cada producto va junto, en un bloque, y los bloques se acomodan
+# unos al lado de otros para que el camión no se gaste en huecos. Cuántos bloques anteriores puede invadir el siguiente es lo que cambia entre
+# «un bloque tras otro» (0, como «por producto», que no se prueba porque gasta mucho camión) y «todo mezclado»: se prueban varias ventanas y se queda la más ordenada que no alargue la carga.
+VEV_VENTANAS = (1, 2, 3, 5, 8, 14)
+VEV_HOLGURA_CM = 150          # cuánto más largo puede quedar el camión, como mínimo, a cambio de bloques más ordenados
+VEV_HOLGURA_REL = 0.25        # o este porcentaje del largo mínimo, si es mayor
+
+
+def restricciones_vev(ventana: int) -> Restric:
+    r = restricciones_mda(False)
+    r.ventanaVeV = ventana
+    return r
+
+
+def cascada_vev(items: list[Item], lineas_kit, cache, boxes, placed: list[Placement]):
+    """Cascada de camiones en modo VeV. Devuelve lo mismo que `cascada_con_kits` y la ventana elegida.
+
+    Se arma la carga con varias ventanas y se elige: primero la que ubica todo en menos camiones; entre las que quedan, la de ventana más
+    chica (bloques más separados) cuyo largo usado no pase del mínimo por más de una holgura."""
+    import copy
+
+    from .kits import cascada_con_kits
+    intentos = []
+    for k in VEV_VENTANAS:
+        its = copy.deepcopy(items)
+        pl: list[Placement] = []
+        n, cb, av, sm = cascada_con_kits(its, lineas_kit, cache, boxes, restricciones_vev(k), pl)
+        sin_ubicar = sum(i.qty for i in its)
+        largo = 0.0
+        for c in range(1, n + 1):
+            largo += max((p.x + p.oL for p in pl if p.container == c), default=0.0)
+        intentos.append((sin_ubicar, n, largo, k, its, pl, cb, av, sm))
+    mejor = min((a[0], a[1]) for a in intentos)
+    validos = [a for a in intentos if (a[0], a[1]) == mejor]
+    corto = min(a[2] for a in validos)
+    elegido = next(a for a in validos if a[2] <= corto + max(VEV_HOLGURA_CM, VEV_HOLGURA_REL * corto))
+    _, n, _, k, its, pl, cb, av, sm = elegido
+    for orig, nuevo in zip(items, its):
+        orig.qty = nuevo.qty
+    placed.extend(pl)
+    return n, cb, av, sm, k
+
+
 def construir_items(posiciones: list[Posicion], pedidos: list[str], cache: dict[str, Dims],
                     pasa_filtro=None) -> tuple[list[Item], list[str], list[str], list[str]]:
     """Lee 02_Posiciones pedido por pedido y ordena por volumen DESC dentro de cada pedido."""
@@ -195,8 +238,8 @@ def escribir_03(placed: list[Placement], n_cont: int, cont_box: list[int], boxes
 
 def cubicaje_mda(posiciones: list[Posicion], pedidos: list[str], cache: dict[str, Dims],
                  boxes: list[Box], pasa_filtro=None, cam_offset: int = 0, kits: dict | None = None,
-                 por_producto: bool = False) -> Resultado:
-    """Cubicaje_MDA completo: items -> cascada de camiones -> filas de 03."""
+                 por_producto: bool = False, vev: bool = False) -> Resultado:
+    """Cubicaje_MDA completo: items -> cascada de camiones -> filas de 03. Con `vev`, cada producto va en un bloque (ver cascada_vev)."""
     from .kits import cascada_con_kits, separar_kits
     res = Resultado(modo="MDA")
     posiciones, lineas_kit = separar_kits(posiciones, kits, pasa_filtro)
@@ -212,7 +255,11 @@ def cubicaje_mda(posiciones: list[Posicion], pedidos: list[str], cache: dict[str
         return res
 
     placed: list[Placement] = []
-    n_cont, cont_box, av_kit, sm_kit = cascada_con_kits(items, lineas_kit, cache, boxes, restricciones_mda(por_producto), placed)
+    if vev:
+        n_cont, cont_box, av_kit, sm_kit, _k = cascada_vev(items, lineas_kit, cache, boxes, placed)
+        res.avisos.append("VeV: cada producto va junto, en un bloque, y los bloques se acomodan para ocupar el menor largo posible.")
+    else:
+        n_cont, cont_box, av_kit, sm_kit = cascada_con_kits(items, lineas_kit, cache, boxes, restricciones_mda(por_producto), placed)
     res.avisos += av_kit
     res.sin_medidas += [x for x in sm_kit if x not in res.sin_medidas]
     res.placed = placed

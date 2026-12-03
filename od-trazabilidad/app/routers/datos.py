@@ -25,15 +25,15 @@ def salud(s: Session = Depends(get_session)):
             "medidas_cargadas": med_mod.estado(s)}
 
 
-@router.get("/bases/estado")
-def estado_bases(s: Session = Depends(get_session)):
+@router.get("/bases-red/estado")
+def estado_bases_de_la_red(s: Session = Depends(get_session)):
     """Cómo van la Base de Medidas y la maestra que se leen de la red."""
     from ..integrations import actualizador
     return {**actualizador.estado(), "productos_medidas": med_mod.estado(s)["productos"]}
 
 
-@router.post("/bases/actualizar")
-def actualizar_bases(s: Session = Depends(get_session)):
+@router.post("/bases-red/actualizar")
+def actualizar_bases_de_la_red(s: Session = Depends(get_session)):
     """Lee ahora las dos bases de la red, sin esperar la revisión automática."""
     from ..integrations import actualizador
     actualizador.actualizar(forzar=True)

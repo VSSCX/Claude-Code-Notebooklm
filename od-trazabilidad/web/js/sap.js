@@ -499,7 +499,7 @@ async function importarMedidas(input){
 /* Las bases que viven en la red (medidas y maestra) se leen solas cada pocos minutos: aquí se ve cómo van y se puede pedir la lectura ya */
 UI.bases = null; UI.basesActualizando = false;
 async function cargarBases(){
-  try { UI.bases = await api('GET', '/bases/estado'); } catch(e){ UI.bases = {error: e.message}; }
+  try { UI.bases = await api('GET', '/bases-red/estado'); } catch(e){ UI.bases = {error: e.message}; }
   render();
 }
 async function actualizarBases(){
@@ -507,7 +507,7 @@ async function actualizarBases(){
   UI.basesActualizando = true; render();
   try {
     const antes = (UI.medidas || {}).productos || 0;
-    UI.bases = await api('POST', '/bases/actualizar');
+    UI.bases = await api('POST', '/bases-red/actualizar');
     UI.medidas = null; await cargarMedidas();
     const nuevos = (UI.bases.productos_medidas || 0) - antes;
     toast(nuevos > 0 ? `Listo: ${fmt(nuevos)} ${nuevos === 1 ? 'producto nuevo' : 'productos nuevos'} en la Base de Medidas` : 'Listo: todo estaba al día');

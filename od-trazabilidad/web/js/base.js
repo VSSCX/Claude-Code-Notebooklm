@@ -366,7 +366,7 @@ function moverIndicador(){
   UI.tabInd = mover;
 }
 window.addEventListener('resize', moverIndicador);
-const NAV = [['pedidos','Pedidos'], ['bandeja','Por hacer'], ['cubicador','Cubicador'],
+const NAV = [['pedidos','Pedidos'], ['bandeja','Por hacer'], ['cubicador','Cubicador'], ['vev','Cubicador VeV'],
              ['etiquetas','Etiquetas'], ['proyeccion','Proyección'], ['importar','SAP'], ['config','Configuración']];
 function renderNav(){
   const pendientes = gruposPorHacer().length;

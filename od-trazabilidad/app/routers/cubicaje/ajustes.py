@@ -10,6 +10,7 @@ from ...db import get_session
 from ...models import Config
 from ..comun import _clave_cubicaje
 from ._comun import _commit, _datos_visor, _escribir_visor
+from .libre import ESPACIOS
 from .pedido import _nombre_visor_pedido
 
 router = APIRouter()
@@ -51,37 +52,40 @@ def ajustar_cubicaje_de_pedido(numero: str, body: dict, s: Session = Depends(get
     return doc
 
 
-def _completo_libre(s: Session):
-    """La carga completa del cubicador libre (documento y JSON del visor), o None si no se guardó (cubicaje anterior a esta versión)."""
-    c = s.get(Config, "cubicaje_libre_completo")
-    full = _datos_visor("libre_completo")
+def _completo_libre(s: Session, espacio: str = "libre"):
+    """La carga completa del cubicador (documento y JSON del visor), o None si no se guardó (cubicaje anterior a esta versión)."""
+    clave, nombre = ESPACIOS[espacio]
+    c = s.get(Config, f"{clave}_completo")
+    full = _datos_visor(f"{nombre}_completo")
     return (json.loads(c.valor), full) if c is not None and full else (None, "")
 
 
-def _guardar_libre(s: Session, completo: dict, full_json: str, vista: str, n_pal: int, pallet_camion: bool, visor_visto: str = "") -> dict:
+def _guardar_libre(s: Session, completo: dict, full_json: str, vista: str, n_pal: int, pallet_camion: bool, visor_visto: str = "",
+                   espacio: str = "libre") -> dict:
     """Guarda la carga completa y deja lista la vista pedida (la que se ve en pantalla)."""
-    from ...cubicaje.visor import guardar_datos_visor
     from ...config import settings
-    guardar_datos_visor(settings.visores_dir, "libre_completo", full_json)
-    domain.guardar_config(s, "cubicaje_libre_completo", completo)
+    from ...cubicaje.visor import guardar_datos_visor
+    clave, nombre = ESPACIOS[espacio]
+    guardar_datos_visor(settings.visores_dir, f"{nombre}_completo", full_json)
+    domain.guardar_config(s, f"{clave}_completo", completo)
     doc, visor = vistas.presentar(completo, full_json, vista, n_pal, pallet_camion)
-    _escribir_visor("libre", visor, doc)
-    domain.guardar_config(s, "cubicaje_libre", doc)
+    _escribir_visor(nombre, visor, doc)
+    domain.guardar_config(s, clave, doc)
     _commit(s)
     doc["visor_json"] = visor_visto or visor        # lo que el visor mandó, tal cual: así no se recarga (ni pierde la selección) al guardar
     return doc
 
 
-@router.post("/cubicaje-libre/ajustes")
-def ajustar_cubicaje_libre(body: dict, s: Session = Depends(get_session)):
-    """Guarda lo que el analista dejó en el 3D del cubicador libre. Si miraba un solo pallet, sus cambios se vuelven a poner en su lugar
+def ajustar_carga(body: dict, s: Session, espacio: str = "libre") -> dict:
+    """Guarda lo que el analista dejó en el 3D del cubicador. Si miraba un solo pallet, sus cambios se vuelven a poner en su lugar
     del camión: al cambiar de vista siguen ahí."""
     visor = _visor_valido(body)
-    c = s.get(Config, "cubicaje_libre")
+    clave, _ = ESPACIOS[espacio]
+    c = s.get(Config, clave)
     doc = json.loads(c.valor) if c else {}
     if not doc.get("camiones"):
         raise HTTPException(404, "No hay un cubicaje que ajustar.")
-    completo, full_ant = _completo_libre(s)
+    completo, full_ant = _completo_libre(s, espacio)
     if completo is None:
         raise HTTPException(422, "Este cubicaje se calculó antes de poder ajustarlo a mano: vuelve a cubicar y podrás mover las cajas.")
     vista = str(doc.get("vista") or "rampla")
@@ -95,7 +99,17 @@ def ajustar_cubicaje_libre(body: dict, s: Session = Depends(get_session)):
         ajustes_manuales.aplicar(completo, full_ant, full_nuevo)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    return _guardar_libre(s, completo, full_nuevo, vista, n_pal, camion, visor)
+    return _guardar_libre(s, completo, full_nuevo, vista, n_pal, camion, visor, espacio)
+
+
+@router.post("/cubicaje-libre/ajustes")
+def ajustar_cubicaje_libre(body: dict, s: Session = Depends(get_session)):
+    return ajustar_carga(body, s, "libre")
+
+
+@router.post("/cubicaje-vev/ajustes")
+def ajustar_cubicaje_vev(body: dict, s: Session = Depends(get_session)):
+    return ajustar_carga(body, s, "vev")
 
 
 GRUPO_VISTA = {"rampla": "rampla", "pallet": "rampla", "camion50": "camion50"}

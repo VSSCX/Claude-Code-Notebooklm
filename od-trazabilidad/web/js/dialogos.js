@@ -571,6 +571,7 @@ function render(){
   }
   pintar(app, barraJob() + (UI.view === 'bandeja' ? vistaBandeja()
     : UI.view === 'cubicador' ? vistaCubicador()
+    : UI.view === 'vev' ? vistaVev()
     : UI.view === 'etiquetas' ? vistaEtiquetas()
     : UI.view === 'proyeccion' ? vistaProyeccion()
     : UI.view === 'importar' ? vistaImportar()
@@ -702,6 +703,7 @@ document.addEventListener('click', ev => {
       if (p) cubicar(p.pedido, opcionesCub(UI.cubicaje[p.pedido] || {})); break; }
     case 'actualizarBases': actualizarBases(); break;
     case 'cubVolver': pedirCalculo(true); break;
+    case 'vevVolver': vevPedirCalculo(true); break;
     case 'volverSugerencia': { const p = Store.get('pedidos', UI.sel);
       if (p) cubicar(p.pedido, opcionesCub(UI.cubicaje[p.pedido] || {})); break; }
     case 'cubMix': { const p = Store.get('pedidos', UI.sel); if (!p) break;

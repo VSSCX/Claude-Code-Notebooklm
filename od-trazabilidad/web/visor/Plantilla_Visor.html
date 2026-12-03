@@ -891,7 +891,7 @@ function pdfPagina(doc,c,i,total,vistasPag,nv,lay,esc){
   // --- cabecera, como el informe de siempre: titulo y pedido a la izquierda, logo y camion a la derecha
   doc.setFont('helvetica','bold');doc.setFontSize(19);doc.setTextColor.apply(doc,INK);doc.text('ORDER DESK',M,18);
   doc.setFont('helvetica','normal');doc.setFontSize(10);doc.setTextColor.apply(doc,GRIS);
-  doc.text('Informe de cubicaje  -  '+(DATA.entrega?'Entrega '+DATA.entrega+'  -  ':'')+(ped?'Pedido '+ped:'Cubicaje libre'),M,24);
+  doc.text('Informe de cubicaje  -  '+(DATA.entrega?'Entrega '+DATA.entrega+'  -  ':'')+(ped==='VeV'?'Cubicaje VeV':ped?'Pedido '+ped:'Cubicaje libre'),M,24);
   var sub=[DATA.cliente,DATA.modo].filter(Boolean).join('   ·   ');
   if(sub){doc.setFontSize(8.5);doc.text(sub,M,28.6);}
   var lw=44,lh=lw*LOGO_PDF_R;try{doc.addImage(LOGO_PDF,'JPEG',W-M-lw,9,lw,lh,undefined,'FAST');}catch(e){}

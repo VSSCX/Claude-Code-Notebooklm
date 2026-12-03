@@ -2253,9 +2253,9 @@ def test_si_la_red_no_responde_se_sigue_con_lo_ultimo_y_se_dice_por_que(c, tmp_p
     _fijar(request, "base_medidas", str(malo))
     assert "No se pudo leer" in actualizador.sincronizar_medidas(forzar=True)["error"]
     # el estado y el botón «Actualizar ahora» responden igual
-    r = c.post("/api/bases/actualizar")
+    r = c.post("/api/bases-red/actualizar")
     assert r.status_code == 200 and r.json()["cada_min"] == settings.actualizar_bases_min and "error" in r.json()["medidas"]
-    assert c.get("/api/bases/estado").status_code == 200
+    assert c.get("/api/bases-red/estado").status_code == 200
 
 
 def test_la_maestra_se_vuelve_a_leer_al_forzar(c, monkeypatch, request):
@@ -2340,3 +2340,67 @@ def test_la_vista_de_una_carga_ajustada_solo_cambia_si_no_hay_que_cubicar_de_nue
     # ver el camión con «un pallet y todos los del camión» también conserva los cambios
     t = c.post("/api/cubicaje-libre/vista", json={"vista": "pallet", "pallet_n": 1, "pallet_camion": True}).json()
     assert t["pallet_camion"] and len(json.loads(t["visor_json"])["camiones"][0]["pallets"]) >= 2
+
+
+# ---------- Cubicador VeV ----------
+def _medidas_vev(c, tmp_path, n=12):
+    from app.config import settings
+    plantilla = tmp_path / "p.html"; plantilla.write_text("X __CUBICAJE_JSON__", encoding="utf-8")
+    object.__setattr__(settings, "plantilla_visor", str(plantilla))
+    filas = [[f"9009{i:02d}", f"9009{i:02d} PRODUCTO {i}", 1, 50 + i, 40 + i % 3, 30 + 5 * i, 6, "Y", "N", "N", 300, 20] for i in range(n)]
+    with open(_archivo_medidas(tmp_path, filas), "rb") as fh:
+        c.post("/api/medidas/importar", files={"file": ("Base de Medidas.xlsm", fh.read())})
+    return [f"9009{i:02d}" for i in range(n)]
+
+
+def test_el_cubicador_vev_cubica_a_piso_en_su_propia_carga(c, tmp_path):
+    import json
+    skus = _medidas_vev(c, tmp_path)
+    # el cubicador libre tiene su propia carga: VeV no la toca
+    libre = c.post("/api/cubicaje-libre", json={"lineas": [{"sku": skus[0], "qty": 5}], "vista": "rampla"}).json()
+    r = c.post("/api/cubicaje-vev", json={"lineas": [{"sku": s, "qty": 2} for s in skus] + [{"sku": "NOEXISTE", "qty": 1}], "vista": "rampla"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["vev"] and d["modo"] == "MDA" and d["unidades"] == 24 and len(d["camiones"]) == 1
+    assert d["desconocidos"] == ["NOEXISTE"] and d["faltantes"] and any("VeV" in a for a in d["avisos"])
+    assert json.loads(d["visor_json"])["pedido"] == "VeV"
+    assert c.get("/api/cubicaje-libre").json()["unidades"] == libre["unidades"] == 5
+    g = c.get("/api/cubicaje-vev").json()
+    assert g["vev"] and g["unidades"] == 24 and g["visor_json"] == d["visor_json"] and len(g["lineas"]) == 13
+    # siempre a piso, aunque se pida otra cosa; el camión 50 sí se puede elegir
+    p = c.post("/api/cubicaje-vev", json={"lineas": [{"sku": skus[0], "qty": 3}], "vista": "pallet", "modo": "SDA STOCK", "piso_pallet": "PALLET"}).json()
+    assert p["modo"] == "MDA" and p["vista"] == "rampla" and not p.get("filas04")
+    assert c.post("/api/cubicaje-vev", json={"lineas": [{"sku": skus[0], "qty": 3}], "vista": "camion50"}).json()["camiones"][0]["tipo"] == "Camion 50"
+    assert c.get("/api/cubicaje-vev/excel").status_code == 200
+
+
+def test_el_cubicador_vev_lee_el_excel_de_la_carga(c, tmp_path):
+    from openpyxl import Workbook
+    skus = _medidas_vev(c, tmp_path)
+    wb = Workbook(); ws = wb.active; ws.title = "Carga"
+    ws.append(["SKU", "Unidades", "Grupo (opcional)", "Sucursal (opcional)"])
+    for s, q in [(skus[0], 1), (skus[1], 2), (skus[0], 3), (skus[2], 1)]:
+        ws.append([s, q, None, None])
+    ruta = tmp_path / "carga.xlsx"; wb.save(ruta)
+    r = c.post("/api/cubicaje-vev/importar", files={"file": ("carga.xlsx", ruta.read_bytes())})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert {l["sku"]: l["qty"] for l in d["lineas"]} == {skus[0]: 4, skus[1]: 2, skus[2]: 1}      # las filas repetidas se suman
+    assert d["unidades"] == 7 and d["vev"] and d["lectura"]["leidas"] == 4
+    assert c.post("/api/cubicaje-vev/importar", files={"file": ("vacio.xlsx", b"no es excel")}).status_code == 422
+
+
+def test_los_ajustes_a_mano_del_cubicador_vev_se_guardan_aparte(c, tmp_path):
+    import json
+    skus = _medidas_vev(c, tmp_path)
+    d = c.post("/api/cubicaje-vev", json={"lineas": [{"sku": s, "qty": 3} for s in skus], "vista": "rampla"}).json()
+    c.post("/api/cubicaje-libre", json={"lineas": [{"sku": skus[0], "qty": 2}], "vista": "rampla"})
+    visor = _mover_cajas_en_el_visor(d["visor_json"], 4, True)           # pasa cuatro cajas a otro camión
+    r = c.post("/api/cubicaje-vev/ajustes", json={"visor": visor})
+    assert r.status_code == 200, r.text
+    aj = r.json()
+    assert aj["ajustado"] and len(aj["camiones"]) == 2 and aj["unidades"] == 36 and aj["vev"]
+    assert c.get("/api/cubicaje-vev").json()["ajustado"] and not c.get("/api/cubicaje-libre").json().get("ajustado")
+    # volver a cubicar descarta los ajustes
+    nuevo = c.post("/api/cubicaje-vev", json={"lineas": [{"sku": s, "qty": 3} for s in skus], "vista": "rampla"}).json()
+    assert "ajustado" not in nuevo and len(nuevo["camiones"]) == 1 and json.loads(nuevo["visor_json"])["camiones"][0]["cajas"]

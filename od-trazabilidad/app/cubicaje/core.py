@@ -73,6 +73,9 @@ class Restric:                   # Public Type TRestric
     motorBestFit: bool = False
     bloquePorSuc: bool = False
     bloquePorProducto: bool = False     # MDA «por producto»: cada producto de cada pedido es un bloque, como las sucursales
+    juntarVeV: bool = True              # VeV: las unidades de un producto se ponen lo más cerca posible unas de otras
+    ventanaVeV: int = -1                # MDA «VeV»: cada producto es un bloque seguido, pero puede ocupar el espacio de los N bloques anteriores
+                                        # (0 = como «por producto», solo después del anterior; -1 = apagado)
     capas: bool = False                 # pallets: se llena por capas, de abajo hacia arriba (una caja por vez, siempre en el nivel más bajo
                                         # con lugar), no por columnas de cajas apiladas hasta el techo: así arma el operario un pallet
 
@@ -198,8 +201,19 @@ def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: 
                 break
     else:
         suc_prev, fin_p, fin_pp, x_min_suc = "", 0, 0, 0
+        fines: list[int] = []                           # VeV: dónde terminó cada bloque de producto
         for si in ordn:
             if items[si].qty <= 0:
+                continue
+            if restric.ventanaVeV >= 0:
+                clave = f"{items[si].ped}|{items[si].cod}"
+                if clave != suc_prev:
+                    if suc_prev != "":
+                        fines.append(_frontera_x(est.hm))
+                    suc_prev = clave
+                    pos = len(fines) - 1 - restric.ventanaVeV         # el bloque nuevo puede invadir a los N anteriores
+                    x_min_suc = fines[pos] if pos >= 0 else 0
+                _colocar_columnas_sku(items[si], cL, cW, ch, restric, est, placed, acum, x_min_suc)
                 continue
             clave = f"{items[si].ped}|{items[si].cod}" if restric.bloquePorProducto else items[si].suc
             if (restric.bloquePorSuc or restric.bloquePorProducto) and clave != suc_prev:
@@ -311,16 +325,20 @@ def _unid_restante(items: list[Item]) -> int:
 def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Restric,
                           est: _Estado, placed: list[Placement], acum: dict, x_min_cell: int):
     vol_u = it.L * it.w * it.h / 1_000_000.0
+    ancla = None
     while it.qty > 0:
         if restric.topeUnidades > 0 and acum["unid"] >= restric.topeUnidades:
             break
         if restric.motorBestFit:
-            r = _mejor_colocacion_bf(it, ch, restric, est, x_min_cell)
+            r = (_mejor_colocacion_bf(it, ch, restric, est, x_min_cell) if ancla is None
+                 else _mejor_colocacion_bf(it, ch, restric, est, x_min_cell, ancla))
         else:
             r = _mejor_colocacion(it, ch, restric, est)
         if r is None:
             break
         bx, by, bz, bOL, bOW, bOH, bcx, bcy = r
+        if restric.ventanaVeV >= 0 and restric.juntarVeV:
+            ancla = (bx, by, bcx, bcy)
         if it.apilable and restric.usaApilable and not restric.capas:
             cap_z = vb_int((ch - bz + EPS) / bOH)
         else:
@@ -456,7 +474,7 @@ def _max_ventana(a: np.ndarray, k: int, eje: int) -> np.ndarray:
     return m
 
 
-def _mejor_colocacion_bf(it: Item, ch: float, restric: Restric, est: _Estado, x_min_cell: int):
+def _mejor_colocacion_bf(it: Item, ch: float, restric: Restric, est: _Estado, x_min_cell: int, ancla=None):
     """MejorColocacionBF: best-fit por columna sobre la grilla, sin rotar.
 
     Orden de búsqueda: gx ascendente, luego gy ascendente; la primera válida gana.
@@ -477,6 +495,9 @@ def _mejor_colocacion_bf(it: Item, ch: float, restric: Restric, est: _Estado, x_
     if restric.capas:
         # Por capas el nivel más bajo con lugar gana sobre el orden de la grilla: se mira todo el camión de una vez
         return _mejor_en_franja(it, ch, restric, est, gx0, gx_fin, cx, cy, capas=True)
+    if ancla is not None:
+        # VeV: desde la segunda unidad de un producto, la posición válida más cercana a la anterior (se mira todo el camión de una vez)
+        return _mejor_en_franja(it, ch, restric, est, gx0, gx_fin, cx, cy, ancla=ancla)
     # El resultado de una franja depende solo de lo que se pregunta y de las filas que lee
     clave = (cx, cy, it.h, it.apilable, ch, restric.usaApilable, restric.usaPeso,
              it.peso if restric.usaPeso else 0.0)
@@ -497,8 +518,10 @@ def _mejor_colocacion_bf(it: Item, ch: float, restric: Restric, est: _Estado, x_
 
 
 def _mejor_en_franja(it: Item, ch: float, restric: Restric, est: _Estado,
-                     a: int, b: int, cx: int, cy: int, capas: bool = False):
-    """Primera posición válida con gx en [a, b), o None. Solo lee las filas que necesita."""
+                     a: int, b: int, cx: int, cy: int, capas: bool = False, ancla=None):
+    """Primera posición válida con gx en [a, b), o None. Solo lee las filas que necesita.
+
+    Con `ancla` (x, y, cx, cy de la última unidad del mismo producto) se elige, entre las válidas, la más cercana a ella: el producto queda junto."""
     oH = it.h
     hm = est.hm[a:b + cx - 1]
     rowmax = _max_ventana(hm, cy, 1)                         # (b-a+cx-1, ny-cy+1)
@@ -545,7 +568,17 @@ def _mejor_en_franja(it: Item, ch: float, restric: Restric, est: _Estado,
         return None
     if capas:
         valido = valido & (sub <= float(sub[valido].min()) + EPS)     # solo el nivel más bajo con lugar
-    idx = int(np.argmax(valido))                  # primera en orden gx asc, gy asc
+    if ancla is not None:
+        ax, ay, acx, acy = ancla
+        gxs = a + np.arange(valido.shape[0])[:, None]
+        gys = np.arange(valido.shape[1])[None, :]
+        # separación entre rectángulos (0 si se tocan o se montan): en x y en y, ponderada para que juntar a lo ancho pese lo mismo que a lo largo
+        dx = np.maximum(np.maximum(ax - (gxs + cx), gxs - (ax + acx)), 0)
+        dy = np.maximum(np.maximum(ay - (gys + cy), gys - (ay + acy)), 0)
+        costo = np.where(valido, (dx + dy) * 4096 + (gxs - a) * 0 + gxs, np.iinfo(np.int64).max).astype(np.int64)
+        idx = int(np.argmin(costo))
+    else:
+        idx = int(np.argmax(valido))              # primera en orden gx asc, gy asc
     gx_rel, gy = divmod(idx, valido.shape[1])
     return (a + gx_rel, gy, float(sub[gx_rel, gy]), it.L, it.w, oH, cx, cy)
 
