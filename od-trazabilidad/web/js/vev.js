@@ -18,6 +18,19 @@ function vevNombreLibre(base, ignorar){
   while (usados.has(c.toLowerCase())) c = `${n} (${i++})`;
   return c;
 }
+/* El nombre de un grupo es «Grupo <número>»; si la plantilla no trae número, queda «Sin número» hasta que el analista lo escriba */
+const SIN_NUMERO = 'Sin número';
+const vevSinNumero = nombre => /^sin n[uú]mero/i.test(String(nombre || ''));
+const vevNumero = nombre => vevSinNumero(nombre) ? '' : String(nombre || '').replace(/^grupo\s+/i, '');
+const vevNombreDe = numero => { const n = String(numero || '').trim(); return n ? (/^grupo\s/i.test(n) ? n : `Grupo ${n}`) : SIN_NUMERO; };
+/* El número que trae el nombre del archivo (Grupo_1417257.xlsx -> 1417257): la secuencia de dígitos más larga, de 4 o más */
+function vevNumeroDeArchivo(archivo){
+  const m = String(archivo || '').replace(/\.[^.]+$/, '').match(/\d{4,}/g);
+  return m ? m.sort((a, b) => b.length - a.length)[0] : '';
+}
+function vevEnfocarNumero(gi){
+  setTimeout(() => { const i = document.querySelector(`[data-vev-gnombre="${gi}"]`); if (i){ i.focus(); i.select(); } }, 60);
+}
 function vevAgrupar(lineas, nombrePorDefecto){
   const orden = [], por = new Map();
   for (const l of lineas){
@@ -71,15 +84,21 @@ async function vevImportar(archivos){
       const r = await fetch('/api/cubicaje-vev/leer', {method: 'POST', body: fd, headers: cab()});
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'No se pudo leer el archivo.');
-      v.grupos.push({nombre: vevNombreLibre(String(archivo.name || '').replace(/\.[^.]+$/, '')), lineas: (d.lineas || []).map(l => ({sku: String(l.sku), qty: +l.qty || 0}))});
+      v.grupos.push({nombre: vevNombreLibre(vevNombreDe(vevNumeroDeArchivo(archivo.name))), lineas: (d.lineas || []).map(l => ({sku: String(l.sku), qty: +l.qty || 0}))});
       v.sel = v.grupos.length - 1; v.lectura = d.lectura || null; nuevos++;
     } catch(e){
       const m = e.message === 'Failed to fetch' ? 'Sin conexión con el servidor. Revisa que run.bat siga abierto.' : e.message;
       v.error = lista.length > 1 ? `${archivo.name}: ${m}` : m;
     }
   }
-  if (nuevos){ toast(nuevos === 1 ? `Grupo «${v.grupos[v.sel].nombre}» cargado · ${fmt(v.grupos[v.sel].lineas.length)} productos` : `${nuevos} grupos cargados`); }
-  v.calculando = false; vevPedirCalculo(); 
+  if (nuevos){
+    const sin = v.grupos.filter(g => vevSinNumero(g.nombre)).length;
+    toast(nuevos === 1 ? `${vevSinNumero(v.grupos[v.sel].nombre) ? 'Grupo sin número' : `Grupo «${v.grupos[v.sel].nombre}»`} cargado · ${fmt(v.grupos[v.sel].lineas.length)} productos`
+      : `${nuevos} grupos cargados`);
+    if (sin) toast(`${sin === 1 ? 'Un grupo no trae' : `${sin} grupos no traen`} su número en el nombre del archivo: escríbelo en «N.º de grupo».`);
+  }
+  v.calculando = false; vevPedirCalculo();
+  if (nuevos && vevSinNumero(v.grupos[v.sel].nombre)) vevEnfocarNumero(v.sel);
 }
 
 /* ---- Editar la lista ---- */
@@ -93,10 +112,10 @@ function vevPegar(texto){
     nuevas.set(p[0], (nuevas.get(p[0]) || 0) + (p.length > 1 ? q : 1));
   }
   if (!nuevas.size) return toast('No encontré productos en lo pegado. Cada línea lleva el SKU y las unidades.');
-  v.grupos.push({nombre: vevNombreLibre(`Grupo ${v.grupos.length + 1}`), lineas: [...nuevas].map(([sku, qty]) => ({sku, qty}))});
+  v.grupos.push({nombre: vevNombreLibre(SIN_NUMERO), lineas: [...nuevas].map(([sku, qty]) => ({sku, qty}))});
   v.sel = v.grupos.length - 1; v.pegar = false; v.texto = '';
-  toast(`Grupo «${v.grupos[v.sel].nombre}»: ${fmt(v.grupos[v.sel].lineas.length)} productos`);
-  vevPedirCalculo();
+  toast(`Grupo agregado con ${fmt(v.grupos[v.sel].lineas.length)} productos: escribe su número en «N.º de grupo».`);
+  vevPedirCalculo(); vevEnfocarNumero(v.sel);
 }
 async function vevAgregar(){
   const v = UI.vev, t = v.q.trim(); if (!t) return;
@@ -109,7 +128,7 @@ async function vevAgregar(){
     else if (s.length > 1) return toast(`Hay ${s.length} productos que se parecen a «${t}»: escribe el SKU completo.`);
     else return toast(`No encuentro «${t}» en la Base de Medidas.`);
   } catch(e){ return toast(e.message); }
-  if (!v.grupos.length){ v.grupos.push({nombre: 'Grupo 1', lineas: []}); v.sel = 0; }
+  if (!v.grupos.length){ v.grupos.push({nombre: SIN_NUMERO, lineas: []}); v.sel = 0; }
   const g = vevGrupoSel() || v.grupos[(v.sel = 0)];
   const qty = Math.max(parseFloat(String(v.qty).replace(',', '.')) || 1, 1), f = g.lineas.find(l => l.sku === sku);
   if (f) f.qty += qty; else g.lineas.push({sku, qty});
@@ -151,9 +170,10 @@ function vistaVev(){
               const abierto = gi === v.sel, un = g.lineas.reduce((a, l) => a + (+l.qty || 0), 0);
               return `<section class="vev-g" data-k="vg-${gi}" data-abierto="${abierto}">
                 <div class="vev-g-h"><button type="button" class="btn quiet sm icon vev-g-abrir" data-vev-gsel="${gi}" aria-expanded="${abierto}" aria-label="${abierto ? 'Cerrar' : 'Abrir'} ${esc(g.nombre)}">${ICON.chevronAbajo}</button>
-                  <input class="vev-g-nombre" value="${esc(g.nombre)}" data-vev-gnombre="${gi}" aria-label="Nombre del grupo" maxlength="60">
+                  <label class="vev-g-num${vevSinNumero(g.nombre) ? ' falta' : ''}"><span>Grupo n.º</span>
+                    <input class="vev-g-nombre" value="${esc(vevNumero(g.nombre))}" data-vev-gnombre="${gi}" placeholder="escribe el número" aria-label="Número del grupo" maxlength="40" inputmode="text"></label>
                   <button type="button" class="btn quiet sm icon" data-vev-gquitar="${gi}" aria-label="Quitar el grupo ${esc(g.nombre)}" title="Quitar este grupo">${ICON.x}</button>
-                  <div class="vev-g-meta"><span class="small muted num">${fmt(g.lineas.length)} prod. · ${fmt(un)} un.</span>${vevEstadoGrupo(g.nombre)}</div></div>
+                  <div class="vev-g-meta"><span class="small muted num">${fmt(g.lineas.length)} prod. · ${fmt(un)} un.</span>${vevSinNumero(g.nombre) ? '<span class="tag warn">Falta el número de grupo</span>' : ''}${vevEstadoGrupo(g.nombre)}</div></div>
                 ${abierto ? `<div class="vev-g-b">
                   <div class="vev-agregar"><input type="search" data-vev-q value="${esc(v.q)}" placeholder="Agregar producto: SKU o descripción" autocomplete="off" aria-label="Agregar producto">
                     <input type="number" min="1" data-vev-qty value="${esc(v.qty)}" aria-label="Unidades"><button type="button" class="btn sm" data-vev="agregar">${ICON.plus}</button></div>
@@ -303,7 +323,8 @@ document.addEventListener('change', ev => {
   if (i.dataset.vevArchivo !== undefined){ vevImportar(i.files); i.value = ''; }
   else if (i.dataset.vevGnombre !== undefined){
     const gi = +i.dataset.vevGnombre, g = UI.vev.grupos[gi]; if (!g) return;
-    const n = vevNombreLibre(i.value, gi);
+    const pedido = vevNombreDe(i.value), n = vevNombreLibre(pedido, gi);
+    if (n !== pedido) toast(`Ya hay un «${pedido}»: este quedó como «${n}».`);
     if (n !== g.nombre){ g.nombre = n; vevPedirCalculo(); } else render();
   }
 });

@@ -86,11 +86,11 @@ def construir_json(placed: list[Placement], camiones, es_sda: bool = False,
     """ConstruirJson: mismo formato que consume Plantilla_Visor.html."""
     med = _medidas(placed)
     letras, colores = _letras_colores(placed, secuencia)
-    pedido = _js(placed[0].ped) if placed else ""
+    pedido = "VeV" if secuencia else (_js(placed[0].ped) if placed else "")       # en VeV el «pedido» de cada caja es su grupo
     partes = []
     for c, cam in enumerate(camiones, start=1):
         partes.append(_camion_json(c, cam, placed, med, letras, colores, pallets or [], tarima, por_caja or {}, secuencia))
-    return ('{"titulo":"Order Desk - Cubicaje B2B","esSda":' + ("true" if es_sda else "false") +
+    return ('{"titulo":"Order Desk - Cubicaje B2B","esSda":' + ("true" if es_sda else "false") + (',"vev":true' if secuencia else "") +
             ',"pedido":"' + pedido + '","cliente":"' + _js(cliente) + '","modo":"' + _js(modo) +
             '","camiones":[' + ",".join(partes) + "]}")
 

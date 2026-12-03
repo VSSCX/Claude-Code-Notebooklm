@@ -2404,6 +2404,8 @@ def test_el_cubicador_vev_cubica_cada_plantilla_como_un_grupo(c, tmp_path):
     assert d["unidades"] == 10 + 6 and not d["sin_ubicar"]
     cajas = [b for cam in json.loads(d["visor_json"])["camiones"] for b in cam["cajas"]]
     assert {b["ped"] for b in cajas} == {"Grupo_100", "Grupo_200"}
+    visor = json.loads(d["visor_json"])
+    assert visor["vev"] is True and visor["pedido"] == "VeV"          # el PDF lee los grupos de cada camión de las cajas, no del pedido
     tramo = {g: (min(b["x"] for b in cajas if b["ped"] == g), max(b["x"] + b["dx"] for b in cajas if b["ped"] == g)) for g in ("Grupo_100", "Grupo_200")}
     a, b = sorted(tramo.values())
     assert a[1] <= b[0] + 0.01                                                      # un grupo termina antes de que empiece el otro

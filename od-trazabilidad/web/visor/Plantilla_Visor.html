@@ -778,9 +778,20 @@ const BN_PALETA=[[255,240,160],[232,120,46],[143,227,168],[194,91,86],[107,184,2
 function colorBN(color){if(!BN_NIVEL.has(color))BN_NIVEL.set(color,BN_PALETA[BN_NIVEL.size%BN_PALETA.length]);return BN_NIVEL.get(color);}
 function tintaSobre(c){return (0.299*c[0]+0.587*c[1]+0.114*c[2])>140?[0,0,0]:[255,255,255];}   // letra negra sobre claros y blanca sobre oscuros
 function pdfPausa(ms){return new Promise(r=>setTimeout(r,ms));}
+// VeV por grupos: los grupos que van en un camion, del fondo a la puerta (cada caja trae el suyo en "ped")
+function gruposDe(c){
+  var m={};(c.cajas||[]).forEach(function(b){if(!b.ped||b.ped==='VeV')return;if(!(b.ped in m)||b.x<m[b.ped])m[b.ped]=b.x;});
+  return Object.keys(m).sort(function(a,b){return m[a]-m[b];});
+}
+function etiquetaGrupos(gs){            // «GRUPO 1417257», «GRUPOS 1417257 · 1500001» o, si el nombre no es un numero, «GRUPO: nombre»
+  var num=function(g){return String(g).replace(/^grupo\s+/i,'');}, todos=gs.every(function(g){return /^grupo\s+/i.test(g);});
+  return (gs.length===1?'GRUPO':'GRUPOS')+(todos?' ':': ')+gs.map(num).join('  ·  ');
+}
 function pdfNombre(c,i,total){
   var san=function(t){return String(t||'').normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Za-z0-9]+/g,'');};
-  var ped=(DATA.pedido&&DATA.pedido!=='LIBRE'?san(DATA.pedido):'')||'Libre', n=c.idx||(i+1);
+  var gs=DATA.vev?gruposDe(c):[];
+  var ped=DATA.vev?('VeV'+(gs.length?'_G'+gs.slice(0,3).map(function(g){return san(String(g).replace(/^grupo\s+/i,''));}).join('-')+(gs.length>3?'mas'+(gs.length-3):''):'')):
+    ((DATA.pedido&&DATA.pedido!=='LIBRE'?san(DATA.pedido):'')||'Libre'), n=c.idx||(i+1);
   if(DATA.entrega)return 'Cubicaje_Entrega'+san(DATA.entrega)+'_Pedido'+ped+'_'+(esSoloPallet(c.tipo)?'Pallet':'Camion')+n+'_'+san(c.tipo||'')+'.pdf';   // el de una entrega: lleva su número
   return 'Cubicaje_'+ped+'_'+(esSoloPallet(c.tipo)?'Pallet':'Camion')+n+'de'+total+'_'+san(c.tipo||'')+'.pdf';
 }
@@ -891,10 +902,21 @@ function pdfPagina(doc,c,i,total,vistasPag,nv,lay,esc){
   // --- cabecera, como el informe de siempre: titulo y pedido a la izquierda, logo y camion a la derecha
   doc.setFont('helvetica','bold');doc.setFontSize(19);doc.setTextColor.apply(doc,INK);doc.text('ORDER DESK',M,18);
   doc.setFont('helvetica','normal');doc.setFontSize(10);doc.setTextColor.apply(doc,GRIS);
-  doc.text('Informe de cubicaje  -  '+(DATA.entrega?'Entrega '+DATA.entrega+'  -  ':'')+(ped==='VeV'?'Cubicaje VeV':ped?'Pedido '+ped:'Cubicaje libre'),M,24);
-  var sub=[DATA.cliente,DATA.modo].filter(Boolean).join('   ·   ');
+  doc.text('Informe de cubicaje  -  '+(DATA.entrega?'Entrega '+DATA.entrega+'  -  ':'')+((DATA.vev||ped==='VeV')?'Cubicaje VeV':ped?'Pedido '+ped:'Cubicaje libre'),M,24);
+  var gsPdf=DATA.vev?gruposDe(c):[];
+  var sub=gsPdf.length?'':[DATA.cliente,DATA.modo].filter(Boolean).join('   ·   ');
   if(sub){doc.setFontSize(8.5);doc.text(sub,M,28.6);}
-  var lw=44,lh=lw*LOGO_PDF_R;try{doc.addImage(LOGO_PDF,'JPEG',W-M-lw,9,lw,lh,undefined,'FAST');}catch(e){}
+  var lw=44,lh=lw*LOGO_PDF_R;
+  // VeV por grupos: que grupos van en este camion, en una franja oscura para que se vea de lejos (y en una copia en gris)
+  if(gsPdf.length){
+    var tx=etiquetaGrupos(gsPdf), maxW=W-2*M-lw-8, fsz=11.5;
+    doc.setFont('helvetica','bold');doc.setFontSize(fsz);
+    while(fsz>8&&doc.getTextWidth(tx)>maxW-6){fsz-=0.5;doc.setFontSize(fsz);}
+    if(doc.getTextWidth(tx)>maxW-6){while(tx.length>1&&doc.getTextWidth(tx+'…')>maxW-6)tx=tx.slice(0,-1);tx+='…';}
+    var bw=Math.min(maxW,doc.getTextWidth(tx)+6);
+    doc.setFillColor.apply(doc,INK);doc.roundedRect(M,26.2,bw,6.6,1.2,1.2,'F');
+    doc.setTextColor(255,255,255);doc.text(tx,M+3,26.2+4.6);
+  }try{doc.addImage(LOGO_PDF,'JPEG',W-M-lw,9,lw,lh,undefined,'FAST');}catch(e){}
   doc.setFont('helvetica','bold');doc.setFontSize(11);doc.setTextColor.apply(doc,AZUL);doc.text(nombre,W-M,11+lh+5.2,{align:'right'});
   // --- vehiculo y totales
   doc.setFont('helvetica','bold');doc.setFontSize(11.5);doc.setTextColor.apply(doc,INK);
