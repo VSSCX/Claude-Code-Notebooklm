@@ -2364,6 +2364,10 @@ def test_el_cubicador_vev_cubica_a_piso_en_su_propia_carga(c, tmp_path):
     assert d["vev"] and d["modo"] == "MDA" and d["unidades"] == 24 and len(d["camiones"]) == 1
     assert d["desconocidos"] == ["NOEXISTE"] and d["faltantes"] and any("VeV" in a for a in d["avisos"])
     assert json.loads(d["visor_json"])["pedido"] == "VeV"
+    # la indicación para el operador: los bloques en el orden en que se cargan, con la letra del visor y dónde queda cada uno desde el fondo
+    oc = d["orden_carga"]
+    assert [f["orden"] for f in oc] == list(range(1, 13)) and oc[0]["letra"] == "A" and oc[-1]["letra"] == "L" and sum(f["unidades"] for f in oc) == 24
+    assert oc[0]["desde"] == 0 and all(f["hasta"] > f["desde"] for f in oc) and {f["sku"] for f in oc} == set(skus)
     assert c.get("/api/cubicaje-libre").json()["unidades"] == libre["unidades"] == 5
     g = c.get("/api/cubicaje-vev").json()
     assert g["vev"] and g["unidades"] == 24 and g["visor_json"] == d["visor_json"] and len(g["lineas"]) == 13
@@ -2400,6 +2404,7 @@ def test_los_ajustes_a_mano_del_cubicador_vev_se_guardan_aparte(c, tmp_path):
     assert r.status_code == 200, r.text
     aj = r.json()
     assert aj["ajustado"] and len(aj["camiones"]) == 2 and aj["unidades"] == 36 and aj["vev"]
+    assert {f["camion"] for f in aj["orden_carga"]} == {1, 2} and sum(f["unidades"] for f in aj["orden_carga"]) == 36      # el orden se rehace con lo movido
     assert c.get("/api/cubicaje-vev").json()["ajustado"] and not c.get("/api/cubicaje-libre").json().get("ajustado")
     # volver a cubicar descarta los ajustes
     nuevo = c.post("/api/cubicaje-vev", json={"lineas": [{"sku": s, "qty": 3} for s in skus], "vista": "rampla"}).json()

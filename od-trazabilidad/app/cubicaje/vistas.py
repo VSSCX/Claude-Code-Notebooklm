@@ -122,3 +122,19 @@ def presentar(completo_doc: dict, full_json: str, vista: str, n_pal: int = 0, pa
                      "descripcion": f["descripcion"], "sku": f["sku"], "unidades": f["unidades"], "fila_origen": 0,
                      "sucursal": f.get("sucursal", "")} for f in dentro]
     return doc, _json(solo)
+
+
+def orden_carga(full: dict) -> list[dict]:
+    """Para el operador (VeV): los bloques de cada camión en el orden en que se cargan, con dónde queda cada uno medido desde el fondo
+    (junto a la cabina) hacia la puerta. La letra es la del visor y la del PDF."""
+    filas = []
+    for c in full.get("camiones") or []:
+        cajas = c.get("cajas") or []
+        for n, it in enumerate(c.get("items") or [], start=1):
+            propias = [b for b in cajas if b["cod"] == it["cod"]]
+            if not propias:
+                continue
+            filas.append({"camion": int(c.get("idx") or 1), "orden": n, "letra": it.get("letra", ""), "color": it.get("color", ""), "sku": it["cod"], "descripcion": it.get("desc", ""),
+                          "unidades": len(propias) * max(int(it.get("m") or 1), 1), "bultos": len(propias),
+                          "desde": round(min(b["x"] for b in propias), 1), "hasta": round(max(b["x"] + b["dx"] for b in propias), 1)})
+    return filas

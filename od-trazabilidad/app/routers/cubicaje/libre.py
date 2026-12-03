@@ -1,5 +1,6 @@
 """Cubicador libre: carga armada a mano, sin pedido ni SAP."""
 import copy
+import json
 import uuid
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from ...integrations import kits as kits_mod
 from ...integrations import medidas as med_mod
 from ..comun import _aplicar_ajustes, _calefones_de, _clave_analisis, camiones_defecto, camiones_vista
 from ...cubicaje import resumen as resumen_carga
+from ...cubicaje import vistas
 from ._comun import (
     _commit,
     caja_master_defecto,
@@ -310,7 +312,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
     orden, n = {}, 0
     skus_carga = {domain.norm_sku(x.get("sku")) for x in lineas}
     for c in sorted({pl.container for pl in placed}):
-        for cod0 in orden_de_carga(placed, c):                  # camión por camión, lo que se carga primero lleva la A
+        for cod0 in orden_de_carga(placed, c, es_vev):          # camión por camión, lo que se carga primero lleva la A
             # la caja master (C + sku) se muestra con la letra de su producto
             cod = cod0[1:] if cod0.startswith("C") and cod0[1:] in skus_carga else cod0
             if cod not in orden:
@@ -403,7 +405,10 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
             b0 = max(camiones, key=lambda b: b.vol_m3)
             cams_full = [_Cam(numero=1, tipo=b0.tipo, L=b0.L, w=b0.w, h=b0.h)]
         por_caja_visor = {**{k: v for x in partes for k, v in x.por_caja.items()}, **por_caja}
-        json_completo = construir_json(placed, cams_full, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo, por_caja=por_caja_visor)
+        json_completo = construir_json(placed, cams_full, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo, por_caja=por_caja_visor,
+                                       secuencia=es_vev)
+        if es_vev:                                           # la indicación para el operador: qué bloque va al fondo y cuál a la puerta
+            doc["orden_carga"] = vistas.orden_carga(json.loads(json_completo))
         doc_completo = copy.deepcopy(doc)
         doc_completo["vista_base"] = vista
         if vista == "pallet" and not body.get("pallet_camion"):
@@ -441,7 +446,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                     [_Cam(numero=1, tipo=base_cam.tipo, L=base_cam.L, w=base_cam.w, h=base_cam.h)])
         plantilla = _Path(_st.plantilla_visor).read_text(encoding="utf-8")
         datos_visor = construir_json(placed, cams, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo,
-                                    por_caja=por_caja_visor)
+                                    por_caja=por_caja_visor, secuencia=es_vev)
         html = html_visor(plantilla, datos_visor)
         for viejo in carpeta.glob(f"{nombre_visor}_*.html"):
             viejo.unlink(missing_ok=True)

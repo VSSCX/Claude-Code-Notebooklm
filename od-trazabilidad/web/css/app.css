@@ -1474,3 +1474,6 @@ tr.etq-dif td{background:var(--warn-soft)}
 .vev-resumen>div{display:flex;flex-direction:column;padding:10px 12px;border:1px solid var(--hair);border-radius:var(--r);background:var(--paper-2)}
 .vev-resumen b{font-size:var(--t-lg);font-weight:700;letter-spacing:-.01em}.vev-resumen span{font-size:var(--t-xs);color:var(--muted)}
 .vev-cams{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.vev-orden{margin:16px 0}.vev-orden .carga-det-h{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:baseline;margin:0 0 8px}.vev-orden h3{margin:0}
+.vev-cam{margin:10px 0 6px;font-size:var(--t-base);font-weight:650}
+.vev-tbl .sw{display:inline-grid;place-items:center;min-width:26px;height:22px;padding:0 5px;border-radius:5px;font-style:normal;font-size:12px;font-weight:700}

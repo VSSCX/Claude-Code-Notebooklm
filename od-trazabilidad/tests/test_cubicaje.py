@@ -1050,3 +1050,26 @@ def test_vev_respeta_las_restricciones_de_siempre():
         assert p.x + p.oL <= 1540 + 0.5 and p.y + p.oW <= 245 + 0.5 and p.z + p.n * p.oH <= 235 + 0.5
         if p.cod == "frag":
             assert p.z == 0 and p.n == 1                    # lo que no se apila va en el piso, de a una
+
+
+def test_vev_se_puede_cargar_en_el_orden_de_las_letras():
+    """Las letras crecen hacia la puerta, y cada bloque descansa solo en lo que se cargó antes: quien carga puede ir A, B, C… sin tener que
+    meter algo debajo de lo ya puesto."""
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import cubicaje_mda
+    from app.cubicaje.visor import orden_de_carga
+    cache, pos = _carga_vev()
+    r = cubicaje_mda(pos, ["VeV"], cache, [Box(L=1540, w=245, h=235, tipo="Rampla 53")], vev=True)
+    orden = orden_de_carga(r.placed, 1, secuencia=True)
+    rango = {cod: i for i, cod in enumerate(orden)}
+    assert len(orden) == 40 and len(set(orden)) == 40
+    desde = [min(p.x for p in r.placed if p.cod == cod) for cod in orden]
+    assert sum(1 for a, b in zip(desde, desde[1:]) if b < a - 0.5) <= 3          # crece hacia la puerta (salvo lo que un apoyo obliga a cargar antes)
+    assert desde[0] == 0 and desde[-1] == max(desde)
+    for p in r.placed:
+        if p.z < 0.5:
+            continue
+        for q in r.placed:
+            debajo = abs(q.z + q.n * q.oH - p.z) < 0.5 and p.x < q.x + q.oL - 0.1 and p.x + p.oL > q.x + 0.1 and p.y < q.y + q.oW - 0.1 and p.y + p.oW > q.y + 0.1
+            if debajo and q.cod != p.cod:
+                assert rango[q.cod] < rango[p.cod]            # lo que sostiene a un producto se carga antes que él

@@ -129,6 +129,9 @@ def aplicar(doc: dict, visor_ant: str, visor_nuevo: str) -> dict:
         doc["pallets_detalle"] = pallets_det
     doc["unidades"] = sum(f["unidades"] for f in (filas04 or filas03))
     resumen_carga.anotar(doc, pesos)
+    if doc.get("vev"):
+        from .vistas import orden_carga
+        doc["orden_carga"] = orden_carga(nuevo)              # lo que se movió en el 3D cambia dónde queda cada bloque
     doc["ajustado"] = {"cajas_ahora": sum(len(c.get("cajas") or []) for c in camiones_v),
                        "cajas_antes": sum(len(c.get("cajas") or []) for c in ant.get("camiones") or [])}
     avisos = [a for a in (doc.get("avisos") or []) if not str(a).startswith("Ajustado a mano")]

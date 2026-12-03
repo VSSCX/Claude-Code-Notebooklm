@@ -156,7 +156,25 @@ function vevResultado(){
       ${herramientasVisor(d.visor_json)}
       ${v.calculando ? '<i class="calc-bar"></i><span class="calc-tag">Calculando…</span>' : ''}
     </div>
+    ${vevOrden(d)}
     ${detalleCarga(d, v.cam, false)}`;
+}
+
+/* La indicación para quien carga: los bloques de producto en el orden en que se cargan, y dónde queda cada uno (del fondo a la puerta) */
+const vevMetros = cm => (cm / 100).toFixed(1).replace('.', ',');
+function vevOrden(d){
+  const filas = d.orden_carga || [];
+  if (!filas.length) return '';
+  const camiones = d.camiones || [], por = new Map();
+  for (const f of filas) (por.get(f.camion) || por.set(f.camion, []).get(f.camion)).push(f);
+  return `<section class="vev-orden" aria-label="Orden de carga">
+    <div class="carga-det-h"><h3>Orden de carga</h3><span class="small muted">Se carga en este orden: la A va al fondo (junto a la cabina) y la última letra queda junto a la puerta. Cada producto va junto; puede quedar al lado o encima de los que ya están, nunca debajo.</span></div>
+    ${[...por].map(([cam, fs]) => { const c = camiones.find(x => x.numero === cam) || {};
+      return `<div class="tabla-larga"><h4 class="vev-cam">${esc(c.tipo || 'Camión')} · n.º ${cam}</h4><div class="scroll"><table class="tbl vev-tbl"><thead><tr><th>Carga</th><th>SKU</th><th>Producto</th><th class="n">Unidades</th><th>Posición</th></tr></thead><tbody>
+      ${fs.map(f => `<tr><td><i class="sw" style="background:${esc(f.color || '#888')};color:${typeof tintaSobre === 'function' ? tintaSobre(f.color || '#888888') : '#000'}">${esc(f.letra)}</i> <span class="num small muted">${f.orden}.º</span></td>
+        <td class="code">${esc(f.sku)}</td><td>${esc(String(f.descripcion || '').replace(f.sku, '').trim())}</td><td class="n num">${fmt(f.unidades)}</td>
+        <td class="num">${vevMetros(f.desde)} a ${vevMetros(f.hasta)} m del fondo</td></tr>`).join('')}</tbody></table></div></div>`; }).join('')}
+  </section>`;
 }
 
 /* ---- Eventos ---- */

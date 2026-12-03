@@ -27,22 +27,44 @@ def _js(s: str) -> str:
     return t.replace("\r", " ").replace("\n", " ").replace("\t", " ")
 
 
-def orden_de_carga(placed: list[Placement], c: int) -> list[str]:
-    """SKUs de un camión en el orden en que se cargan: primero el que queda más al fondo (x menor), después el siguiente."""
+def orden_de_carga(placed: list[Placement], c: int, secuencia: bool = False) -> list[str]:
+    """SKUs de un camión en el orden en que se cargan: primero el que queda más al fondo (x menor), después el siguiente.
+
+    Con `secuencia` (VeV) el orden sigue creciendo hacia la puerta, pero un producto que descansa sobre otro nunca va antes que el que lo
+    sostiene: así quien carga puede ir A, B, C… sin tener que meter algo debajo de lo ya puesto. En un empate de apoyos se usa la posición."""
     primero: dict[str, tuple] = {}
     for p in placed:
         if p.container == c:
             llave = (p.x, p.z, p.y)
             if p.cod not in primero or llave < primero[p.cod]:
                 primero[p.cod] = llave
-    return sorted(primero, key=lambda cod: primero[cod])      # estable: a igual posición manda el orden de colocación
+    por_posicion = sorted(primero, key=lambda cod: primero[cod])        # estable: a igual posición manda el orden de colocación
+    if not secuencia:
+        return por_posicion
+    ps = [p for p in placed if p.container == c]
+    antes: dict[str, set[str]] = {cod: set() for cod in primero}         # lo que tiene que cargarse antes que cada producto
+    for p in ps:
+        if p.z < 0.5:
+            continue
+        for q in ps:
+            if q.cod != p.cod and abs(q.z + q.n * q.oH - p.z) < 0.5 and p.x < q.x + q.oL - 0.1 and p.x + p.oL > q.x + 0.1 \
+                    and p.y < q.y + q.oW - 0.1 and p.y + p.oW > q.y + 0.1:
+                antes[p.cod].add(q.cod)
+    orden: list[str] = []
+    pendientes = list(por_posicion)
+    while pendientes:
+        # el siguiente por posición cuyos apoyos ya se cargaron (si hay un ciclo de apoyos, se sigue por posición)
+        elegido = next((cod for cod in pendientes if not (antes[cod] - set(orden))), pendientes[0])
+        orden.append(elegido)
+        pendientes.remove(elegido)
+    return orden
 
 
-def _letras_colores(placed: list[Placement]):
+def _letras_colores(placed: list[Placement], secuencia: bool = False):
     """Una letra y un color por SKU, en orden de carga (camión por camión): la A es lo primero que se carga."""
     letras, colores, n = {}, {}, 0
     for c in sorted({p.container for p in placed}):
-        for cod in orden_de_carga(placed, c):
+        for cod in orden_de_carga(placed, c, secuencia):
             if cod not in letras:
                 letras[cod] = letra(n)
                 colores[cod] = PALETA[n % len(PALETA)]
@@ -60,24 +82,24 @@ def _medidas(placed: list[Placement]):
 
 def construir_json(placed: list[Placement], camiones, es_sda: bool = False,
                    pallets: list[dict] | None = None, tarima: float = 14.5,
-                   cliente: str = "", modo: str = "", por_caja: dict | None = None) -> str:
+                   cliente: str = "", modo: str = "", por_caja: dict | None = None, secuencia: bool = False) -> str:
     """ConstruirJson: mismo formato que consume Plantilla_Visor.html."""
     med = _medidas(placed)
-    letras, colores = _letras_colores(placed)
+    letras, colores = _letras_colores(placed, secuencia)
     pedido = _js(placed[0].ped) if placed else ""
     partes = []
     for c, cam in enumerate(camiones, start=1):
-        partes.append(_camion_json(c, cam, placed, med, letras, colores, pallets or [], tarima, por_caja or {}))
+        partes.append(_camion_json(c, cam, placed, med, letras, colores, pallets or [], tarima, por_caja or {}, secuencia))
     return ('{"titulo":"Order Desk - Cubicaje B2B","esSda":' + ("true" if es_sda else "false") +
             ',"pedido":"' + pedido + '","cliente":"' + _js(cliente) + '","modo":"' + _js(modo) +
             '","camiones":[' + ",".join(partes) + "]}")
 
 
-def _camion_json(c: int, cam, placed, med, letras, colores, pallets=(), tarima=14.5, por_caja=None) -> str:
+def _camion_json(c: int, cam, placed, med, letras, colores, pallets=(), tarima=14.5, por_caja=None, secuencia=False) -> str:
     vol_cap = cam.L * cam.w * cam.h / 1_000_000.0
     vol_tot = peso_tot = 0.0
     items, cajas = {}, []
-    orden = orden_de_carga(placed, c)               # la lista del visor y del PDF sigue el orden de carga del camión
+    orden = orden_de_carga(placed, c, secuencia)    # la lista del visor y del PDF sigue el orden de carga del camión
     for p in placed:
         if p.container != c:
             continue
