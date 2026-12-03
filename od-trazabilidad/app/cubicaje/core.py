@@ -496,8 +496,21 @@ def _mejor_colocacion_bf(it: Item, ch: float, restric: Restric, est: _Estado, x_
         # Por capas el nivel más bajo con lugar gana sobre el orden de la grilla: se mira todo el camión de una vez
         return _mejor_en_franja(it, ch, restric, est, gx0, gx_fin, cx, cy, capas=True)
     if ancla is not None:
-        # VeV: desde la segunda unidad de un producto, la posición válida más cercana a la anterior (se mira todo el camión de una vez)
-        return _mejor_en_franja(it, ch, restric, est, gx0, gx_fin, cx, cy, ancla=ancla)
+        # VeV: desde la segunda unidad de un producto, la posición válida más cercana a la anterior. Se mira primero una franja alrededor de
+        # ella y solo se amplía si lo que hay ahí queda más lejos que lo que podría haber fuera: el resultado es el mismo que mirar todo el camión.
+        ax, ay, acx, acy = ancla
+        radio = 32
+        while True:
+            a, b = max(gx0, ax - radio - cx), min(gx_fin, ax + acx + radio + 1)
+            completo = a <= gx0 and b >= gx_fin
+            r = _mejor_en_franja(it, ch, restric, est, a, b, cx, cy, ancla=ancla) if a < b else None
+            if r is not None:
+                lejos = max(ax - (r[0] + cx), r[0] - (ax + acx), 0) + max(ay - (r[1] + cy), r[1] - (ay + acy), 0)
+                if lejos <= radio or completo:
+                    return r
+            elif completo:
+                return None
+            radio *= 3
     # El resultado de una franja depende solo de lo que se pregunta y de las filas que lee
     clave = (cx, cy, it.h, it.apilable, ch, restric.usaApilable, restric.usaPeso,
              it.peso if restric.usaPeso else 0.0)
