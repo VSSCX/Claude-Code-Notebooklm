@@ -46,10 +46,11 @@ def _excel_cubicaje(doc: dict, nombre: str):
 
     ws = wb.active
     ws.title = "Camiones"
-    ws.append(["Camión", "Tipo", "Capacidad m3", "SKU", "Descripción", "Unidades",
+    con_zona = any(f.get("zona") for f in doc.get("filas", []))          # VeV con zonas: una columna más
+    ws.append(["Camión", "Tipo", "Capacidad m3", *(["Zona"] if con_zona else []), "SKU", "Descripción", "Unidades",
                "Sucursal", "Pedido", "Tipo de carga"])
     for f in doc.get("filas", []):
-        ws.append([f["camion"], f["tipo_camion"], f["cap_m3"], f["sku"], f["descripcion"],
+        ws.append([f["camion"], f["tipo_camion"], f["cap_m3"], *([f.get("zona", "")] if con_zona else []), f["sku"], f["descripcion"],
                    f["unidades"], f.get("sucursal", ""), f.get("pedido", ""), f["tipo_carga"]])
 
     if doc.get("filas04"):

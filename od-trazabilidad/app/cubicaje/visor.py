@@ -60,16 +60,61 @@ def orden_de_carga(placed: list[Placement], c: int, secuencia: bool = False) -> 
     return orden
 
 
+# VeV con zonas: cada zona tiene su color fijo (Z1 siempre es el mismo), pensado para que además se distingan en gris al imprimir en blanco y negro
+ZONA_COLORES = {"Z1": "#F2C94C", "Z2": "#56A3D9", "Z3": "#E8534E", "Z4": "#27AE60", "Z4P": "#9B59B6"}
+_ZONA_EXTRA = ["#E67E22", "#1ABC9C", "#E84393", "#3498DB", "#F39C12", "#16A085"]
+ZONA_SIN = "#7F8C8D"            # líneas de un grupo con zonas que vinieron sin zona
+
+
+def color_de_zona(z: str) -> str:
+    z = str(z or "").strip().upper()
+    if not z:
+        return ZONA_SIN
+    return ZONA_COLORES.get(z) or _ZONA_EXTRA[sum(ord(ch) for ch in z) % len(_ZONA_EXTRA)]
+
+
+def zonas_del_camion(placed: list[Placement], c: int) -> list[str]:
+    """Las zonas de un camión, de la que queda más al fondo a la más cercana a la puerta."""
+    primero: dict[str, float] = {}
+    for p in placed:
+        if p.container == c:
+            primero[p.zona] = min(primero.get(p.zona, 1e18), p.x)
+    return sorted(primero, key=lambda z: (primero[z], z))
+
+
+def asignar_letras(placed: list[Placement], secuencia: bool = False) -> dict:
+    """{(camión, código): (letra, color)}.
+
+    Sin zonas: una letra y un color por SKU, en orden de carga (camión por camión): la A es lo primero que se carga, y el mismo SKU lleva
+    lo mismo en todos los camiones. Con zonas: cada zona tiene SU color y SUS letras, que arrancan en la A dentro de cada zona (en cada
+    camión), de modo que «A» sola no basta: lo que dice a qué zona pertenece es el color."""
+    out: dict = {}
+    camiones = sorted({p.container for p in placed})
+    if not any(p.zona for p in placed):
+        letras, colores, n = {}, {}, 0
+        for c in camiones:
+            for cod in orden_de_carga(placed, c, secuencia):
+                if cod not in letras:
+                    letras[cod] = letra(n)
+                    colores[cod] = PALETA[n % len(PALETA)]
+                    n += 1
+                out[(c, cod)] = (letras[cod], colores[cod])
+        return out
+    zona_de = {p.cod: p.zona for p in placed}
+    for c in camiones:
+        rango = {z: i for i, z in enumerate(zonas_del_camion(placed, c))}
+        contador: dict[str, int] = {}
+        for cod in sorted(orden_de_carga(placed, c, secuencia), key=lambda k: rango.get(zona_de.get(k, ""), 0)):    # orden estable: dentro de la zona manda la carga
+            z = zona_de.get(cod, "")
+            out[(c, cod)] = (letra(contador.get(z, 0)), color_de_zona(z))
+            contador[z] = contador.get(z, 0) + 1
+    return out
+
+
 def _letras_colores(placed: list[Placement], secuencia: bool = False):
-    """Una letra y un color por SKU, en orden de carga (camión por camión): la A es lo primero que se carga."""
-    letras, colores, n = {}, {}, 0
-    for c in sorted({p.container for p in placed}):
-        for cod in orden_de_carga(placed, c, secuencia):
-            if cod not in letras:
-                letras[cod] = letra(n)
-                colores[cod] = PALETA[n % len(PALETA)]
-                n += 1
-    return letras, colores
+    """Letra y color de cada código por camión: {(camión, código): letra} y {(camión, código): color}."""
+    asig = asignar_letras(placed, secuencia)
+    return {k: v[0] for k, v in asig.items()}, {k: v[1] for k, v in asig.items()}
 
 
 def _medidas(placed: list[Placement]):
@@ -90,7 +135,9 @@ def construir_json(placed: list[Placement], camiones, es_sda: bool = False,
     partes = []
     for c, cam in enumerate(camiones, start=1):
         partes.append(_camion_json(c, cam, placed, med, letras, colores, pallets or [], tarima, por_caja or {}, secuencia))
+    zonas = [z for z in dict.fromkeys(z for c in range(1, len(camiones) + 1) for z in zonas_del_camion(placed, c)) if z]
     return ('{"titulo":"Order Desk - Cubicaje B2B","esSda":' + ("true" if es_sda else "false") + (',"vev":true' if secuencia else "") +
+            (',"zonas":[' + ",".join('"' + _js(z) + '"' for z in zonas) + "]" if zonas else "") +
             ',"pedido":"' + pedido + '","cliente":"' + _js(cliente) + '","modo":"' + _js(modo) +
             '","camiones":[' + ",".join(partes) + "]}")
 
@@ -100,6 +147,10 @@ def _camion_json(c: int, cam, placed, med, letras, colores, pallets=(), tarima=1
     vol_tot = peso_tot = 0.0
     items, cajas = {}, []
     orden = orden_de_carga(placed, c, secuencia)    # la lista del visor y del PDF sigue el orden de carga del camión
+    zona_de = {p.cod: p.zona for p in placed if p.container == c}
+    if any(zona_de.values()):                       # con zonas: la lista va zona por zona (cada una con sus letras desde la A)
+        rango = {z: i for i, z in enumerate(zonas_del_camion(placed, c))}
+        orden = sorted(orden, key=lambda k: rango.get(zona_de.get(k, ""), 0))
     for p in placed:
         if p.container != c:
             continue
@@ -114,8 +165,9 @@ def _camion_json(c: int, cam, placed, med, letras, colores, pallets=(), tarima=1
                 '{"cod":"' + _js(p.cod) + '","x":' + fmt_num(p.x) + ',"y":' + fmt_num(p.y) +
                 ',"z":' + fmt_num(p.z + u * p.oH) + ',"dx":' + fmt_num(p.oL) +
                 ',"dy":' + fmt_num(p.oW) + ',"dz":' + fmt_num(p.oH) +
-                ',"color":"' + colores[p.cod] + '","letra":"' + letras[p.cod] +
+                ',"color":"' + colores[(c, p.cod)] + '","letra":"' + letras[(c, p.cod)] +
                 '","suc":"' + _js(p.suc) + '","piso":1' +
+                (',"zona":"' + _js(p.zona) + '"' if p.zona else "") +
                 (',"ped":"' + _js(p.ped) + '"' if p.ped else "") +
                 (',"pal":' + str(int(p.pallet)) if getattr(p, "pallet", 0) else "") + "}")
     items_json = []
@@ -127,8 +179,8 @@ def _camion_json(c: int, cam, placed, med, letras, colores, pallets=(), tarima=1
             '{"cod":"' + _js(cod) + '","desc":"' + _js(desc) + '","n":' + str(n) +
             ',"m":' + str((por_caja or {}).get(cod, 1)) +
             ',"L":' + fmt_num(dL) + ',"W":' + fmt_num(dW) + ',"H":' + fmt_num(dH) +
-            ',"pesoU":' + fmt_num(pu) + ',"letra":"' + letras[cod] +
-            '","color":"' + colores[cod] + '"}')
+            ',"pesoU":' + fmt_num(pu) + ',"letra":"' + letras[(c, cod)] +
+            '","color":"' + colores[(c, cod)] + '"' + (',"zona":"' + _js(zona_de.get(cod, "")) + '"' if zona_de.get(cod) else "") + "}")
     pal_json = ",".join(
         '{"x":' + fmt_num(p.get("x", 0)) + ',"y":' + fmt_num(p.get("y", 0)) +
         ',"dl":' + fmt_num(p.get("dl", 0)) + ',"dw":' + fmt_num(p.get("dw", 0)) +

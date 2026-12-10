@@ -42,6 +42,7 @@ class Entrada:
     kits_mezclar: bool = False                   # kits distintos en un mismo pallet (apagado: por validar)
     vev: bool = False                            # Cubicador VeV (MDA): cada producto en un bloque, y los bloques acomodados entre sí
     mda_por_producto: bool = False               # marcador «Por producto» (MDA, de prueba): carga producto tras producto, el más grande al fondo
+    orden_zonas: list = field(default_factory=list)   # VeV con zonas: en qué orden se cargan (la primera al fondo); vacío = Z1, Z2, Z3, Z4, Z4P
     mezclar_pallets: bool = False                # marcador Mix (SDA): junta lo que queda casi vacío en pallets compartidos; apagado = pallets mono (sucursal o producto)
 
 
@@ -82,7 +83,7 @@ def _ejecutar_modo(modo: str, e: Entrada, pasa_filtro, cam_offset: int) -> Resul
                                    kits=e.kits)
     if modo == "MDA":
         return cubicaje_mda(e.posiciones, e.pedidos, e.medidas, e.camiones, pasa_filtro, cam_offset, kits=e.kits,
-                            por_producto=e.mda_por_producto, vev=e.vev)
+                            por_producto=e.mda_por_producto, vev=e.vev, orden_zonas=list(e.orden_zonas or []))
     if modo == "SDA STOCK":
         from ..analisis import pallet_cliente
         pal_L, pal_W, pal_H = e.pallet or pallet_cliente(e.cliente)

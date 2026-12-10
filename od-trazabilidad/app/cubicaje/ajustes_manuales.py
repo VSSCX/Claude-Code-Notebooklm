@@ -14,7 +14,9 @@ from . import resumen as resumen_carga
 
 
 def _sku_de(cod: str, skus: set[str]) -> str:
-    """Las cajas master viajan como «C» + SKU; las filas de la carga llevan el SKU (o el código de la caja, según el modo)."""
+    """Las cajas master viajan como «C» + SKU; las filas de la carga llevan el SKU (o el código de la caja, según el modo).
+    En VeV con zonas el código es «SKU@zona»: el SKU es lo que va antes de la @."""
+    cod = cod.split("@", 1)[0]
     if cod in skus:
         return cod
     if cod[:1] == "C" and cod[1:] in skus:
@@ -84,7 +86,8 @@ def aplicar(doc: dict, visor_ant: str, visor_nuevo: str) -> dict:
             sku = _sku_de(cod, skus)
             vol = (b["dx"] * b["dy"] * b["dz"]) / 1_000_000.0
             peso = float(it.get("pesoU") or 0.0)
-            g = grupos.setdefault((sku, ped, suc), {"u": 0, "v": 0.0, "cajas": 0, "desc": it.get("desc", "")})
+            zona = str(b.get("zona") or "")
+            g = grupos.setdefault((sku, ped, suc, zona), {"u": 0, "v": 0.0, "cajas": 0, "desc": it.get("desc", "")})
             g["u"] += m
             g["v"] += vol
             g["cajas"] += 1
@@ -97,7 +100,7 @@ def aplicar(doc: dict, visor_ant: str, visor_nuevo: str) -> dict:
         tipo_carga = "Mono-pedido" if len(peds) <= 1 else f"Multi-pedido (n={len(peds)})"
         total_v = sum(g["v"] for g in grupos.values())
         acum = 0.0
-        for (sku, ped, suc), g in grupos.items():
+        for (sku, ped, suc, zona), g in grupos.items():
             acum += g["v"]
             base = plantillas.get((sku, ped, suc)) or plantillas_sku.get(sku) or {}
             fila = {k: v for k, v in base.items()}
@@ -105,7 +108,7 @@ def aplicar(doc: dict, visor_ant: str, visor_nuevo: str) -> dict:
                          "descripcion": base.get("descripcion") or g["desc"], "unidades": g["u"],
                          "ocup_linea": g["v"] / vol_cap, "ocup_acum": acum / vol_cap, "libre_m3": round(vol_cap - acum, 2),
                          "fila_origen": base.get("fila_origen", 0), "tipo_carga": tipo_carga, "pedido": ped,
-                         "pedidos_camion": ", ".join(peds), "sucursal": suc, "ocup_camion": total_v / vol_cap})
+                         "pedidos_camion": ", ".join(peds), "sucursal": suc, "ocup_camion": total_v / vol_cap, "zona": zona})
             filas03.append(fila)
         if es_sda:
             for (pal, sku, ped, suc), pf in por_pallet.items():

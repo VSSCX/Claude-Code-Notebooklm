@@ -2488,3 +2488,61 @@ def test_los_ajustes_a_mano_del_cubicador_vev_se_guardan_aparte(c, tmp_path):
     # volver a cubicar descarta los ajustes
     nuevo = c.post("/api/cubicaje-vev", json={"lineas": [{"sku": s, "qty": 3} for s in skus], "vista": "rampla"}).json()
     assert "ajustado" not in nuevo and len(nuevo["camiones"]) == 1 and json.loads(nuevo["visor_json"])["camiones"][0]["cajas"]
+
+
+def _excel_zonas(tmp_path, filas, encabezado=("SKU", "Unidades", "Zona")):
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.append(list(encabezado))
+    for f in filas:
+        ws.append(f)
+    ruta = tmp_path / "zonas.xlsx"
+    wb.save(ruta)
+    return ruta.read_bytes()
+
+
+def test_vev_lee_la_columna_zona_y_no_suma_el_mismo_sku_entre_zonas(c, tmp_path):
+    skus = _medidas_vev(c, tmp_path)
+    datos = _excel_zonas(tmp_path, [[skus[0], 3, "z1"], [skus[0], 2, "Z2"], [skus[1], 4, "1"], [skus[2], 5, "4p"], [skus[0], 1, "Z1"]])
+    d = c.post("/api/cubicaje-vev/leer", files={"file": ("Grupo_100.xlsx", datos)}).json()
+    assert {(x["sku"], x.get("zona")): x["qty"] for x in d["lineas"]} == {
+        (skus[0], "Z1"): 4, (skus[0], "Z2"): 2, (skus[1], "Z1"): 4, (skus[2], "Z4P"): 5}
+    assert d["lectura"]["columnas"]["zona"] == "Zona" and any("Zonas: Z1, Z2, Z4P" in n for n in d["lectura"]["notas"])
+    # sin la columna Zona todo sigue como antes
+    sin = c.post("/api/cubicaje-vev/leer", files={"file": ("g.xlsx", _excel_zonas(tmp_path, [[skus[0], 3], [skus[0], 2]], ("SKU", "Unidades")))}).json()
+    assert sin["lineas"] == [{"sku": skus[0], "qty": 5}]
+
+
+def test_vev_con_zonas_cada_zona_con_su_color_y_sus_letras_desde_la_a(c, tmp_path):
+    import json
+
+    from app.cubicaje.visor import ZONA_COLORES
+    skus = _medidas_vev(c, tmp_path)
+    lineas = [{"sku": skus[0], "qty": 6, "grupo": "100", "zona": "Z1"}, {"sku": skus[1], "qty": 5, "grupo": "100", "zona": "Z1"},
+              {"sku": skus[0], "qty": 4, "grupo": "100", "zona": "Z2"}, {"sku": skus[2], "qty": 3, "grupo": "100", "zona": "Z2"},
+              {"sku": skus[3], "qty": 2, "grupo": "100", "zona": "z3"}]
+    r = c.post("/api/cubicaje-vev", json={"lineas": lineas, "vista": "rampla"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["desconocidos"] == [] and sum(f["unidades"] for f in d["filas"]) == 20
+    # el mismo SKU en dos zonas son dos productos: cada uno con la letra y el color de su zona
+    det = d["detalle_lineas"]
+    assert det[f"{skus[0]}@Z1"]["color"] == ZONA_COLORES["Z1"] and det[f"{skus[0]}@Z2"]["color"] == ZONA_COLORES["Z2"]
+    letras = lambda *cods: sorted(det[x]["letra"] for x in cods)           # las letras siguen el orden de carga de cada zona, no el de la plantilla
+    assert letras(f"{skus[0]}@Z1", f"{skus[1]}@Z1") == ["A", "B"] and letras(f"{skus[0]}@Z2", f"{skus[2]}@Z2") == ["A", "B"]
+    assert det[f"{skus[3]}@Z3"]["letra"] == "A" and det[f"{skus[3]}@Z3"]["color"] == ZONA_COLORES["Z3"]
+    visor = json.loads(d["visor_json"])
+    assert visor["zonas"] == ["Z1", "Z2", "Z3"]
+    # hacia afuera el SKU va solo, con su zona aparte
+    assert {(f["sku"], f["zona"]) for f in d["filas"]} == {(skus[0], "Z1"), (skus[1], "Z1"), (skus[0], "Z2"), (skus[2], "Z2"), (skus[3], "Z3")}
+    oc = d["orden_carga"]
+    assert {f["zona"] for f in oc} == {"Z1", "Z2", "Z3"} and {f["sku"] for f in oc} == {skus[0], skus[1], skus[2], skus[3]}
+    assert sorted(f["letra"] for f in oc if f["zona"] == "Z1") == ["A", "B"] and [f["letra"] for f in oc if f["zona"] == "Z3"] == ["A"]
+    # el orden de las zonas se puede cambiar: la primera va al fondo
+    lineas_o = [{**x, "grupo": "100", "qty": 80 if x["zona"] == "z3" else x["qty"]} for x in lineas]       # la zona 3 ocupa todo el ancho al fondo
+    r2 = c.post("/api/cubicaje-vev", json={"lineas": lineas_o, "vista": "rampla", "orden_zonas": ["Z3", "Z2", "Z1"]}).json()
+    desde = {}
+    for f in r2["orden_carga"]:
+        desde[f["zona"]] = min(desde.get(f["zona"], 1e9), f["desde"])
+    assert desde["Z3"] == 0 and desde["Z1"] > 0

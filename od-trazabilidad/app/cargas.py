@@ -36,6 +36,8 @@ ALIAS = {
     # grupos de carga: el 1 va al fondo del camión y cada grupo empieza donde terminó el anterior
     "grupo": ["grupo", "grupo de carga", "n grupo", "numero de grupo", "orden de carga", "bloque"],
     "descripcion": ["descripcion", "desc", "producto", "nombre producto", "descripcion producto"],
+    # zona geográfica de la línea (VeV): la entrega el cliente (Z1, Z2, Z3, Z4, Z4P...)
+    "zona": ["zona", "zonas", "zona de entrega", "zona entrega", "zona geografica", "z"],
 }
 NOMBRE_CAMPO = {"sucursal": "Sucursal", "sku": "SKU", "unidades": "Unidades"}
 ENCABEZADO_PLANTILLA = ["sku", "unidades", "sucursal"]
@@ -49,6 +51,7 @@ class Fila:
     sucursal: str = ""
     bulto: int = 0
     grupo: int = 0                    # 0 = sin grupo
+    zona: str = ""                    # VeV: «Z1», «Z4P»... ("" = sin zona)
 
 
 @dataclass
@@ -145,6 +148,16 @@ def _elegir_hoja(hojas, preferidas=("carga", "predistribuido")):
     return mejor
 
 
+def norm_zona(v) -> str:
+    """«z1», «Z 1», «1», «4p» -> Z1, Z1, Z1, Z4P. Un texto que no parece una zona numerada (p. ej. «NORTE») queda en mayúsculas."""
+    t = re.sub(r"\s+", "", str(v if v is not None else "")).upper()
+    if t.endswith(".0") and t[:-2].isdigit():
+        t = t[:-2]
+    if re.fullmatch(r"\d+[A-Z]?", t):
+        t = "Z" + t
+    return t
+
+
 def _cantidad(v) -> float | None:
     if isinstance(v, (int, float)):
         return float(v)
@@ -183,11 +196,11 @@ def cruzar_codigo(sku: str, homologacion: dict | None, conocidos: set[str] | Non
 
 def leer_carga(contenido: bytes, nombre: str, conocidos: set[str] | None = None,
                obligatorios: tuple = ("sku", "unidades"), hojas_preferidas=("carga", "predistribuido"),
-               orden_plantilla: tuple = tuple(ENCABEZADO_PLANTILLA), homologacion: dict | None = None) -> Lectura:
+               orden_plantilla: tuple = tuple(ENCABEZADO_PLANTILLA), homologacion: dict | None = None, con_zona: bool = False) -> Lectura:
     """Lee una carga desde un archivo de cualquier cliente. `conocidos`: SKU (en minúsculas) de la
     Base de Medidas, para elegir entre varias columnas de código. `homologacion`: código del cliente (minúsculas) ->
     código Electrolux (maestra de homologación): lo que no es un producto conocido se cruza con ella.
-    Lanza ValueError si no se puede."""
+    Con `con_zona` lee también la columna Zona (VeV) y no suma entre zonas. Lanza ValueError si no se puede."""
     hojas = _hojas(contenido, nombre)
     hoja = _elegir_hoja(hojas, hojas_preferidas)
     if hoja is None or not any(any(not _vacio(x) for x in f) for f in hoja[1]):
@@ -242,6 +255,7 @@ def leer_carga(contenido: bytes, nombre: str, conocidos: set[str] | None = None,
     j_qty = cols["unidades"][0] if "unidades" in cols else 1
     j_bulto = (cols.get("bulto") or [None])[0]
     j_grupo = (cols.get("grupo") or [None])[0]
+    j_zona = (cols.get("zona") or [None])[0] if con_zona else None       # la zona solo la usa el VeV
 
     lec.columnas = {"sku": etiqueta(j_sku), "unidades": etiqueta(j_qty)}
     if j_suc is not None:
@@ -252,6 +266,8 @@ def leer_carga(contenido: bytes, nombre: str, conocidos: set[str] | None = None,
 
     if j_grupo is not None:
         lec.columnas["grupo"] = etiqueta(j_grupo)
+    if j_zona is not None:
+        lec.columnas["zona"] = etiqueta(j_zona)
 
     def celda(f, j):
         return f[j] if j is not None and j < len(f) else None
@@ -299,11 +315,12 @@ def leer_carga(contenido: bytes, nombre: str, conocidos: set[str] | None = None,
                 grupo_invalido = True                 # no es una columna de grupos de carga (p. ej. un lote en texto)
             else:
                 grupo = int(g)
-        clave = (suc, sku.lower(), grupo)
+        zona = norm_zona(celda(f, j_zona)) if j_zona is not None else ""
+        clave = (suc, sku.lower(), grupo, zona)
         if clave in suma:
             suma[clave].qty += qty
         else:
-            suma[clave] = Fila(n=n, sku=sku, qty=qty, sucursal=suc, bulto=bulto, grupo=grupo)
+            suma[clave] = Fila(n=n, sku=sku, qty=qty, sucursal=suc, bulto=bulto, grupo=grupo, zona=zona)
     lec.filas = list(suma.values())
     # un solo grupo (o la columna "Grupo" de un cliente que numera su pedido) no ordena nada: se ignora
     if grupo_invalido:
@@ -314,6 +331,14 @@ def leer_carga(contenido: bytes, nombre: str, conocidos: set[str] | None = None,
         lec.columnas.pop("grupo", None)
     elif j_grupo is not None:
         lec.notas.append(f"Grupos de carga: {len({f.grupo for f in lec.filas})}. El grupo 1 va al fondo y cada grupo empieza donde terminó el anterior.")
+    if j_zona is not None:
+        zonas = sorted({f.zona for f in lec.filas if f.zona}, key=lambda z: (not re.fullmatch(r"Z\d+[A-Z]?", z), z))
+        if zonas:
+            lec.notas.append("Zonas: " + ", ".join(zonas) + ". Se cargan una tras otra y la zona nueva aprovecha los huecos de la anterior.")
+            if any(not f.zona for f in lec.filas):
+                lec.notas.append("Hay filas sin zona: se cargan al final.")
+        else:
+            lec.columnas.pop("zona", None)
     if lec.homologados:
         lec.notas.append(f"{len(lec.homologados)} código{'s' if len(lec.homologados) != 1 else ''} del cliente se cruzaron con la maestra "
                          "de homologación y se cambiaron por el código Electrolux.")

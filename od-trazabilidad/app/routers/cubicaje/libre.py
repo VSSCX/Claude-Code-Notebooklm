@@ -246,6 +246,9 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
     def pedido_de(l: dict) -> str:
         """VeV: cada plantilla es un grupo y el grupo viaja como «pedido»; así el motor lo trata como un bloque. Sin grupo, todo es uno solo."""
         return (str(l.get("grupo") or "").strip() or "VeV") if es_vev else str(body.get("pedido") or "LIBRE")
+    def zona_de(l: dict) -> str:
+        """VeV: la zona geográfica de la línea (Z1, Z4P...); en el resto de los cubicadores no existe."""
+        return str(l.get("zona") or "").strip().upper() if es_vev else ""
     for i, l in enumerate(lineas):
         sku = domain.norm_sku(l.get("sku"))
         d = cache.get(sku.lower())
@@ -255,14 +258,14 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                 desconocidos += [c for c in faltan_k if c not in desconocidos]
             else:
                 posiciones.append(Posicion(sku=sku, desc=kits[sku].desc or sku, carga=float(l.get("qty") or 0),
-                                           pedido=pedido_de(l), fila=i + 1))
+                                           pedido=pedido_de(l), fila=i + 1, zona=zona_de(l)))
             continue
         if d is None:
             desconocidos.append(sku)
             continue
         posiciones.append(
             Posicion(sku=sku, desc=d.desc or sku, carga=float(l.get("qty") or 0),
-                     pedido=pedido_de(l), fila=i + 1))
+                     pedido=pedido_de(l), fila=i + 1, zona=zona_de(l)))
 
     pre = [FilaPredist(sucursal=str(x.get("sucursal", "")).strip().upper(),
                        sku=domain.norm_sku(x.get("sku")), unidades=float(x.get("qty") or 0))
@@ -296,7 +299,8 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                           pallet_por_producto=bool(regla.pallet_por_producto) if regla else False,
                           orientacion_pallet=ajustes["orientacion_pallet"],
                           capacidad_pallet=ajustes.get("capacidad_pallet", "geometria"),
-                          kits=kits, kits_mezclar=bool(ajustes.get("kits_mezclar")))
+                          kits=kits, kits_mezclar=bool(ajustes.get("kits_mezclar")),
+                          orden_zonas=[str(z) for z in (body.get("orden_zonas") or [])] if es_vev else [])
         try:
             r = segmentar(entrada)
             if vista == "rampla" and r.camiones and not any("rampla" in c.tipo.lower() for c in r.camiones):
@@ -312,51 +316,60 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
         "camiones": [], "filas": [], "filas04": [], "pallets_detalle": [], "placed": [],
         "avisos": [], "sin_medidas": [], "sin_ubicar": {}, "pallet": list(pallet), "unidades": 0}
     placed = base.pop("placed")
-    from ...cubicaje.visor import PALETA, orden_de_carga
+    from ...cubicaje.mda import cod_zona
+    from ...cubicaje.visor import PALETA, asignar_letras, color_de_zona, orden_de_carga
     from ...cubicaje.visor import letra as _letra
     # La letra y el color son los mismos que dibuja el visor: se asignan por orden de carga
     orden, n = {}, 0
     skus_carga = {domain.norm_sku(x.get("sku")) for x in lineas}
-    for c in sorted({pl.container for pl in placed}):
-        for cod0 in orden_de_carga(placed, c, es_vev):          # camión por camión, lo que se carga primero lleva la A
-            # la caja master (C + sku) se muestra con la letra de su producto
-            cod = cod0[1:] if cod0.startswith("C") and cod0[1:] in skus_carga else cod0
-            if cod not in orden:
-                orden[cod] = (_letra(n), PALETA[n % len(PALETA)])
-                n += 1
+    if es_vev and any(pl.zona for pl in placed):
+        # con zonas: el código de cada línea es «SKU@zona», y las letras arrancan en la A dentro de cada zona (las del primer camión en que va)
+        for (_c, cod), v in sorted(asignar_letras(placed, True).items()):
+            orden.setdefault(cod, v)
+    else:
+        for c in sorted({pl.container for pl in placed}):
+            for cod0 in orden_de_carga(placed, c, es_vev):          # camión por camión, lo que se carga primero lleva la A
+                # la caja master (C + sku) se muestra con la letra de su producto
+                cod = cod0[1:] if cod0.startswith("C") and cod0[1:] in skus_carga else cod0
+                if cod not in orden:
+                    orden[cod] = (_letra(n), PALETA[n % len(PALETA)])
+                    n += 1
     detalle = {}
     siguiente = len(orden)          # los productos sin colocar siguen la serie: no repiten letra ni color
     for l in lineas:
         sku = domain.norm_sku(l.get("sku"))
+        zona_l = zona_de(l)
+        clave = cod_zona(sku, zona_l)         # con zonas, la misma línea en otra zona es otro producto (letra y color propios)
         d = cache.get(sku.lower())
         if d is None and sku in kits:
             # un kit se muestra con sus cajas: cada componente con su letra y su color, los mismos que dibuja el visor
             comps = []
             for c, q in kits[sku].componentes:
-                if c not in orden:
-                    orden[c] = (_letra(siguiente), PALETA[siguiente % len(PALETA)])
+                cc = cod_zona(c, zona_l)
+                if cc not in orden:
+                    orden[cc] = (_letra(siguiente), color_de_zona(zona_l) if zona_l else PALETA[siguiente % len(PALETA)])
                     siguiente += 1
                 dc = cache.get(c.lower())
                 comps.append({"sku": c, "cantidad": q, "descripcion": (dc.desc if dc else "") or c,
                               "medidas": f"{dc.L:g} × {dc.w:g} × {dc.h:g} cm" if dc else "",
                               "largo": dc.L if dc else 0, "ancho": dc.w if dc else 0, "alto": dc.h if dc else 0,
                               "peso": dc.peso if dc else 0, "apilable": dc.apilable if dc else None,
-                              "letra": orden[c][0], "color": orden[c][1]})
+                              "letra": orden[cc][0], "color": orden[cc][1]})
             n = sum(x["cantidad"] for x in comps)
-            detalle[sku] = {"kit": True, "componentes": comps, "piezas": 1, "master": False, "caja": 0,
+            detalle[clave] = {"kit": True, "componentes": comps, "piezas": 1, "master": False, "caja": 0,
                             "descripcion": kits[sku].desc or sku, "medidas": f"Kit de {n} caja{'s' if n != 1 else ''}",
                             "peso": sum((x["peso"] or 0) * x["cantidad"] for x in comps),
                             "letra": comps[0]["letra"] if comps else "", "color": comps[0]["color"] if comps else ""}
             continue
-        if sku not in orden:
-            orden[sku] = (_letra(siguiente), PALETA[siguiente % len(PALETA)])
+        if clave not in orden:
+            orden[clave] = (_letra(siguiente), color_de_zona(zona_l) if zona_l else PALETA[siguiente % len(PALETA)])
             siguiente += 1
-        letra, color = orden[sku]
+        letra, color = orden[clave]
         if d is not None:
             dc = cache.get(("c" + sku).lower())
             # caja master: C + el SKU del producto suelto (o una "C…" con varias piezas)
             es_master = sku[:1] in ("C", "c") and (cache.get(sku[1:].lower()) is not None or int(d.piezas or 1) > 1)
-            detalle[sku] = {"piezas": int(d.piezas or 1), "master": es_master,
+            detalle[clave] = {"piezas": int(d.piezas or 1), "master": es_master,
                             "caja": int(dc.piezas or 1) if dc is not None else 0,
                             "descripcion": d.desc or sku,
                             "medidas": f"{d.L:g} × {d.w:g} × {d.h:g} cm",
@@ -364,6 +377,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                             "apilable": d.apilable, "peso": d.peso,
                             "letra": letra, "color": color}
     doc = {**base, "vev": es_vev, "cliente": cliente, "modo": modo_elegido, "vista": vista, "lineas": lineas,
+           "orden_zonas": [str(z) for z in (body.get("orden_zonas") or [])] if es_vev else [],
            "detalle_lineas": detalle,
            "caja_master": caja_efectiva, "piso_pallet": piso_elegido, "mezclar_pallets": mezcla, "mda_por_producto": bool(body.get("por_producto")),
            "flujo": flujo,

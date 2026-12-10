@@ -48,6 +48,7 @@ class Item:                      # Public Type TItem
     vol_lote: float = 0.0        # volumen y peso del lote completo: así el ordenamiento por volumen/peso mueve el lote entero, no caja por caja
     peso_lote: float = 0.0
     bloque: str = ""             # kits: todos los lotes de una línea de kit forman un solo bloque (VeV) y se van encadenando uno junto al otro
+    zona: str = ""               # VeV con zonas (Z1, Z2, Z4P...): la zona geográfica de la línea; "" = el grupo no trabaja por zonas
 
 
 @dataclass
@@ -78,6 +79,7 @@ class Restric:                   # Public Type TRestric
     bloquePorSuc: bool = False
     bloquePorProducto: bool = False     # MDA «por producto»: cada producto de cada pedido es un bloque, como las sucursales
     juntarVeV: bool = True              # VeV: las unidades de un producto se ponen lo más cerca posible unas de otras
+    ventanaZona: int = -1               # VeV con zonas: cuántos bloques de la zona anterior puede invadir la zona nueva (-1 = los mismos que ventanaVeV)
     ventanaVeV: int = -1                # MDA «VeV»: cada producto es un bloque seguido, pero puede ocupar el espacio de los N bloques anteriores
                                         # (0 = como «por producto», solo después del anterior; -1 = apagado)
     capas: bool = False                 # pallets: se llena por capas, de abajo hacia arriba (una caja por vez, siempre en el nivel más bajo
@@ -104,6 +106,8 @@ class Placement:                 # Public Type TPlacement
     suc: str = ""
     pallet: int = 0        # 0 = va a piso; >0 = número de pallet
     pallet: int = 0        # modos SDA: número de pallet al que pertenece
+    zona: str = ""         # VeV con zonas: zona de la que viene la caja
+    x_piso: float = 0.0    # VeV con zonas: hasta dónde hacia el fondo se puede correr esta caja (cm); el ajuste fino no la pasa
 
 
 @dataclass
@@ -215,6 +219,7 @@ def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: 
         suc_prev, fin_p, fin_pp, x_min_suc = "", 0, 0, 0
         fines: list[int] = []                           # VeV: dónde terminó cada bloque de producto
         bloque_prev, ancla_lote = "", None              # kits: dónde quedó la última caja puesta de la línea de kit en curso
+        zona_prev, piso_zona, suc_prev_zona_listo = "", 0, False     # VeV con zonas: zona en curso y hasta dónde puede entrar la siguiente en la anterior
         for si in ordn:
             if items[si].qty <= 0:
                 continue
@@ -228,6 +233,14 @@ def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: 
                     suc_prev = clave
                     pos = len(fines) - 1 - restric.ventanaVeV         # el bloque nuevo puede invadir a los N anteriores
                     x_min_suc = fines[pos] if pos >= 0 else 0
+                    # Zonas: cuando empieza una zona nueva, ese punto es hasta donde puede entrar en la anterior (sus huecos y por encima de
+                    # lo último que se cargó); ningún bloque de la zona nueva llega más atrás, así las zonas no se mezclan «como sea»
+                    if items[si].zona != zona_prev and suc_prev_zona_listo:
+                        vz = restric.ventanaZona if restric.ventanaZona >= 0 else restric.ventanaVeV
+                        pz = len(fines) - 1 - vz
+                        piso_zona = fines[pz] if pz >= 0 else 0
+                    x_min_suc = max(x_min_suc, piso_zona)
+                    zona_prev, suc_prev_zona_listo = items[si].zona, True
                 ancla_lote = _colocar_columnas_sku(items[si], cL, cW, ch, restric, est, placed, acum, x_min_suc, ancla_lote)
                 continue
             clave = f"{items[si].ped}|{items[si].cod}" if restric.bloquePorProducto else items[si].suc
@@ -356,7 +369,7 @@ def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Re
             break
         bx, by, bz, bOL, bOW, bOH, bcx, bcy = r
         if restric.ventanaVeV >= 0:
-            bx, by = _pegar(it, restric, est, bx, by, bz, bcx, bcy, bOL, bOW)
+            bx, by = _pegar(it, restric, est, bx, by, bz, bcx, bcy, bOL, bOW, x_min_cell if it.zona else 0)
         if (restric.ventanaVeV >= 0 and restric.juntarVeV) or it.lote:
             ancla = (bx, by, bcx, bcy)
         ultima = (bx, by, bcx, bcy)
@@ -380,7 +393,8 @@ def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Re
         placed.append(Placement(
             cod=it.cod, desc=it.desc, ped=it.ped, container=0, fila=it.fila,
             x=bx * CELL, y=by * CELL, z=bz, oL=bOL, oW=bOW, oH=bOH, n=cap_z,
-            nivel=0 if bz <= EPS else 1, volM3=cap_z * vol_u, peso=cap_z * it.peso, suc=it.suc))
+            nivel=0 if bz <= EPS else 1, volM3=cap_z * vol_u, peso=cap_z * it.peso, suc=it.suc, zona=it.zona,
+            x_piso=(x_min_cell * CELL if it.zona else 0.0)))
         acum["unid"] += cap_z
         acum["vol"] += cap_z * vol_u
         it.qty -= cap_z
@@ -392,14 +406,15 @@ def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Re
     return ultima
 
 
-def _pegar(it: Item, restric: Restric, est: _Estado, gx: int, gy: int, z: float, cx: int, cy: int, oL: float, oW: float) -> tuple[int, int]:
+def _pegar(it: Item, restric: Restric, est: _Estado, gx: int, gy: int, z: float, cx: int, cy: int, oL: float, oW: float,
+           x_min: int = 0) -> tuple[int, int]:
     """VeV: desliza la caja hacia el fondo y hacia la pared mientras el camino esté libre, para que quede pegada a lo que ya hay.
 
     Cada paso de una celda solo vale si la caja sigue apoyada al mismo nivel (nada más alto en el camino, mismo soporte de siempre);
     así lo que se desliza es lo que un operador puede empujar sin levantar nada."""
     hm = est.hm
     def sirve(x: int, y: int) -> bool:
-        if x < 0 or y < 0:
+        if x < max(x_min, 0) or y < 0:              # x_min: con zonas, la caja no se desliza más atrás de donde puede entrar su zona
             return False
         v = hm[x:x + cx, y:y + cy]
         if v.shape != (cx, cy) or abs(float(v.max()) - z) > EPS:

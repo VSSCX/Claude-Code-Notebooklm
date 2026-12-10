@@ -6,11 +6,13 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from ...db import get_session
+from ... import cargas as _cargas
 from ...integrations import maestra
 from .libre import carga_guardada, cubicar_carga
 from .predistribuido import _conocidos
 
 router = APIRouter()
+norm_zona = _cargas.norm_zona
 
 
 @router.get("/cubicaje-vev")
@@ -25,8 +27,10 @@ def cubicar_vev(body: dict, s: Session = Depends(get_session)):
     for x in body.get("lineas") or []:
         sku = str(x.get("sku", "")).strip()
         if sku:
-            lineas.append({"sku": sku, "qty": max(float(x.get("qty") or 0), 0), "grupo": str(x.get("grupo") or "").strip()})
-    return cubicar_carga({"lineas": lineas, "vista": body.get("vista") or "rampla"}, s, "vev")
+            lineas.append({"sku": sku, "qty": max(float(x.get("qty") or 0), 0), "grupo": str(x.get("grupo") or "").strip(),
+                           "zona": norm_zona(x.get("zona"))})
+    orden = [norm_zona(z) for z in (body.get("orden_zonas") or []) if str(z or "").strip()]
+    return cubicar_carga({"lineas": lineas, "vista": body.get("vista") or "rampla", "orden_zonas": orden}, s, "vev")
 
 
 @router.post("/cubicaje-vev/leer")
@@ -35,15 +39,15 @@ def leer_vev(file: UploadFile = File(...), s: Session = Depends(get_session)):
     cada plantilla es un grupo, y los grupos los arma y los cubica la pantalla."""
     from ... import cargas
     try:
-        lec = cargas.leer_carga(file.file.read(), file.filename or "", _conocidos(s), homologacion=maestra.homologacion(""))
+        lec = cargas.leer_carga(file.file.read(), file.filename or "", _conocidos(s), homologacion=maestra.homologacion(""), con_zona=True)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    por_sku: dict[str, float] = {}
+    por_sku: dict[tuple[str, str], float] = {}                  # (SKU, zona): el mismo producto en dos zonas son dos líneas
     for f in lec.filas:
-        por_sku[f.sku] = por_sku.get(f.sku, 0) + float(f.qty or 0)
+        por_sku[(f.sku, f.zona)] = por_sku.get((f.sku, f.zona), 0) + float(f.qty or 0)
     if not por_sku:
         raise HTTPException(422, "No encontré productos con unidades en el archivo.")
-    return {"lineas": [{"sku": k, "qty": v} for k, v in por_sku.items()],
+    return {"lineas": [{"sku": k, "qty": v, **({"zona": z} if z else {})} for (k, z), v in por_sku.items()],
             "lectura": {"hoja": lec.hoja, "leidas": lec.leidas, "columnas": lec.columnas, "errores": lec.errores[:10], "notas": lec.notas}}
 
 

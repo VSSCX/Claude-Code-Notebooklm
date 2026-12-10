@@ -18,6 +18,36 @@ from .vb import clng, vb_round
 
 NO_ENCONTRADO = "Producto no Encontrado"
 
+# VeV con zonas: el código interno de un producto con zona es «SKU@Z1», así el mismo SKU en dos zonas son dos productos distintos (letra, color
+# y bloque propios) en todo lo que se arma después. Hacia afuera (filas, Excel, pantalla) siempre se muestra el SKU solo.
+ZSEP = "@"
+
+
+def cod_zona(sku: str, zona: str) -> str:
+    return f"{sku}{ZSEP}{zona}" if zona else str(sku)
+
+
+def sku_de_cod(cod: str) -> str:
+    return str(cod).split(ZSEP, 1)[0]
+
+
+def zona_de_cod(cod: str) -> str:
+    return str(cod).split(ZSEP, 1)[1] if ZSEP in str(cod) else ""
+
+
+def clave_zona(z: str) -> tuple:
+    """Orden natural de las zonas: Z1, Z2, ..., Z10; con letra al final va después de la misma zona sin letra (Z4 antes que Z4P)."""
+    import re
+    m = re.fullmatch(r"(?i)z\s*0*(\d+)\s*(.*)", str(z or "").strip())
+    return (0, int(m.group(1)), m.group(2).upper()) if m else (1, 0, str(z).upper())
+
+
+def orden_de_zonas(zonas, orden: list[str] | None = None) -> list[str]:
+    """Las zonas que hay, en el orden en que se cargan (la primera va al fondo): primero las que indica `orden`, el resto en orden natural."""
+    vistas = [z for z in dict.fromkeys(str(z or "").strip().upper() for z in zonas) if z]
+    pedido = [z for z in dict.fromkeys(str(z or "").strip().upper() for z in (orden or [])) if z in vistas]
+    return pedido + sorted((z for z in vistas if z not in pedido), key=clave_zona)
+
 
 @dataclass
 class Posicion:
@@ -27,6 +57,7 @@ class Posicion:
     pedido: str
     fila: int = 0
     cm_override: str = ""
+    zona: str = ""                 # VeV con zonas
 
 
 @dataclass
@@ -60,6 +91,7 @@ class Fila03:
     pedidos_camion: str
     sucursal: str = ""          # modos predistribuidos
     ocup_camion: float = 0.0    # ocupación total del camión (lo que muestra la hoja 03 predist)
+    zona: str = ""              # VeV con zonas
 
 
 @dataclass
@@ -101,9 +133,15 @@ VEV_HOLGURA_CM = 150          # cuánto más largo puede quedar el camión, como
 VEV_HOLGURA_REL = 0.25        # o este porcentaje del largo mínimo, si es mayor
 
 
-def restricciones_vev(ventana: int) -> Restric:
+# Con zonas el camión importa más que el orden fino de los bloques: se elige el más corto salvo una holgura chica
+VEV_HOLGURA_ZONAS_CM = 10
+VEV_HOLGURA_ZONAS_REL = 0.01
+
+
+def restricciones_vev(ventana: int, ventana_zona: int = -1) -> Restric:
     r = restricciones_mda(False)
     r.ventanaVeV = ventana
+    r.ventanaZona = ventana_zona
     return r
 
 
@@ -144,7 +182,7 @@ def _mover_pegando(ps: list[Placement], p: Placement, eje: str) -> bool:
     if grupo is None:
         return False
     ids = {id(m) for m in grupo}
-    d = min(m.x if eje == "x" else m.y for m in grupo)
+    d = min(m.x - m.x_piso if eje == "x" else m.y for m in grupo)        # x_piso: con zonas, una caja no se corre más atrás de donde puede entrar su zona
     for m in grupo:
         mc = m.x if eje == "x" else m.y
         for b in ps:
@@ -209,11 +247,15 @@ def cascada_vev(items: list[Item], lineas_kit, cache, boxes, placed: list[Placem
     import copy
 
     from .kits import cascada_con_kits
+    con_zonas = any(i.zona for i in items) or any(ln.zona for ln in lineas_kit)
+    # Con zonas se prueba, además, que la zona nueva NO entre en la anterior (ventana de zona 0): así nunca queda peor que cargar zona tras zona
+    pruebas = [(k, kz) for k in VEV_VENTANAS for kz in ((-1, 0) if con_zonas else (-1,))]
+    holgura_cm, holgura_rel = (VEV_HOLGURA_ZONAS_CM, VEV_HOLGURA_ZONAS_REL) if con_zonas else (VEV_HOLGURA_CM, VEV_HOLGURA_REL)
     intentos = []
-    for k in VEV_VENTANAS:
+    for k, kz in pruebas:
         its = copy.deepcopy(items)
         pl: list[Placement] = []
-        n, cb, av, sm = cascada_con_kits(its, lineas_kit, cache, boxes, restricciones_vev(k), pl)
+        n, cb, av, sm = cascada_con_kits(its, lineas_kit, cache, boxes, restricciones_vev(k, kz), pl)
         sin_ubicar = sum(i.qty for i in its)
         largo = 0.0
         for c in range(1, n + 1):
@@ -222,7 +264,7 @@ def cascada_vev(items: list[Item], lineas_kit, cache, boxes, placed: list[Placem
     mejor = min((a[0], a[1]) for a in intentos)
     validos = [a for a in intentos if (a[0], a[1]) == mejor]
     corto = min(a[2] for a in validos)
-    elegido = next(a for a in validos if a[2] <= corto + max(VEV_HOLGURA_CM, VEV_HOLGURA_REL * corto))
+    elegido = next(a for a in validos if a[2] <= corto + max(holgura_cm, holgura_rel * corto))
     _, n, _, k, its, pl, cb, av, sm = elegido
     for orig, nuevo in zip(items, its):
         orig.qty = nuevo.qty
@@ -300,8 +342,9 @@ def cascada_vev_grupos(items: list[Item], lineas_kit, cache, boxes, placed: list
 
 
 def construir_items(posiciones: list[Posicion], pedidos: list[str], cache: dict[str, Dims],
-                    pasa_filtro=None) -> tuple[list[Item], list[str], list[str], list[str]]:
-    """Lee 02_Posiciones pedido por pedido y ordena por volumen DESC dentro de cada pedido."""
+                    pasa_filtro=None, orden_zonas: list[str] | None = None) -> tuple[list[Item], list[str], list[str], list[str]]:
+    """Lee 02_Posiciones pedido por pedido y ordena por volumen DESC dentro de cada pedido. Si el pedido (grupo) trae zonas, se carga zona por
+    zona en el orden de `orden_zonas` (la primera al fondo) y por volumen dentro de cada zona; lo que no tiene zona va al final."""
     items: list[Item] = []
     sin_medidas: list[str] = []
     no_encontrados: list[str] = []
@@ -329,9 +372,10 @@ def construir_items(posiciones: list[Posicion], pedidos: list[str], cache: dict[
                 if cod not in sin_medidas:
                     sin_medidas.append(cod)
                 continue
-            items.append(Item(cod=cod, desc=p.desc, L=d.L, w=d.w, h=d.h, peso=d.peso,
+            zona = str(getattr(p, "zona", "") or "").strip().upper()
+            items.append(Item(cod=cod_zona(cod, zona), desc=p.desc, L=d.L, w=d.w, h=d.h, peso=d.peso,
                               apilable=d.apilable, inclinable=d.inclinable, rotable=d.rotable,
-                              qty=qty, fila=p.fila, ped=ped))
+                              qty=qty, fila=p.fila, ped=ped, zona=zona))
         # voluminoso al fondo DENTRO del bloque del pedido (burbuja, volumen DESC)
         bloque = items[desde:]
         n = len(bloque)
@@ -341,6 +385,10 @@ def construir_items(posiciones: list[Posicion], pedidos: list[str], cache: dict[
                 v2 = bloque[b + 1].L * bloque[b + 1].w * bloque[b + 1].h
                 if v1 < v2:
                     bloque[b], bloque[b + 1] = bloque[b + 1], bloque[b]
+        zonas = orden_de_zonas([i.zona for i in bloque], orden_zonas)
+        if zonas:                                      # el grupo trabaja por zonas: una zona tras otra (orden estable: el volumen manda dentro de cada una)
+            rango = {z: n for n, z in enumerate(zonas)}
+            bloque.sort(key=lambda i: rango.get(i.zona, len(zonas)))
         items[desde:] = bloque
 
     for p in posiciones:                       # SKUs cuyo pedido no está en la lista
@@ -382,7 +430,7 @@ def escribir_03(placed: list[Placement], n_cont: int, cont_box: list[int], boxes
         for p in del_cam:
             fila = next((a for a in agg if a["cod"] == p.cod and a["ped"] == p.ped), None)
             if fila is None:
-                fila = {"cod": p.cod, "desc": p.desc, "u": 0, "v": 0.0, "fila": p.fila, "ped": p.ped}
+                fila = {"cod": p.cod, "desc": p.desc, "u": 0, "v": 0.0, "fila": p.fila, "ped": p.ped, "zona": p.zona}
                 agg.append(fila)
             fila["u"] += p.n
             fila["v"] += p.volM3
@@ -393,7 +441,7 @@ def escribir_03(placed: list[Placement], n_cont: int, cont_box: list[int], boxes
             acum += a["v"]
             filas.append(Fila03(
                 camion=c + cam_offset, tipo_camion=box.tipo, cap_m3=vb_round(box.vol_m3, 2),
-                sku=a["cod"], descripcion=a["desc"], unidades=a["u"],
+                sku=sku_de_cod(a["cod"]), descripcion=a["desc"], unidades=a["u"], zona=a["zona"],
                 ocup_linea=a["v"] / vol_cam, ocup_acum=acum / vol_cam,
                 libre_m3=vb_round(box.vol_m3 - acum, 2), fila_origen=a["fila"],
                 tipo_carga=tipo_carga, pedido=a["ped"], pedidos_camion=ped_list))
@@ -402,7 +450,7 @@ def escribir_03(placed: list[Placement], n_cont: int, cont_box: list[int], boxes
 
 def cubicaje_mda(posiciones: list[Posicion], pedidos: list[str], cache: dict[str, Dims],
                  boxes: list[Box], pasa_filtro=None, cam_offset: int = 0, kits: dict | None = None,
-                 por_producto: bool = False, vev: bool = False) -> Resultado:
+                 por_producto: bool = False, vev: bool = False, orden_zonas: list[str] | None = None) -> Resultado:
     """Cubicaje_MDA completo: items -> cascada de camiones -> filas de 03. Con `vev`, cada producto va en un bloque (ver cascada_vev)."""
     from .kits import cascada_con_kits, separar_kits
     res = Resultado(modo="MDA")
@@ -410,7 +458,7 @@ def cubicaje_mda(posiciones: list[Posicion], pedidos: list[str], cache: dict[str
     if not boxes:
         res.avisos.append("No hay camiones configurados.")
         return res
-    items, sin_med, no_enc, huerfanos = construir_items(posiciones, pedidos, cache, pasa_filtro)
+    items, sin_med, no_enc, huerfanos = construir_items(posiciones, pedidos, cache, pasa_filtro, orden_zonas)
     res.sin_medidas, res.no_encontrados = sin_med, no_enc
     if huerfanos:
         res.avisos.append("SKUs ignorados (pedido fuera de la lista): " + "; ".join(huerfanos))
@@ -436,7 +484,7 @@ def cubicaje_mda(posiciones: list[Posicion], pedidos: list[str], cache: dict[str
     res.filas03, res.camiones = escribir_03(placed, n_cont, cont_box, boxes, pedidos, cam_offset)
 
     # El VBA no avisa de lo que no alcanzó a colocar; aquí se informa sin alterar el cálculo
-    restante = {it.cod: it.qty for it in items if it.qty > 0}
+    restante = {(f"{sku_de_cod(it.cod)} ({it.zona})" if it.zona else it.cod): it.qty for it in items if it.qty > 0}
     if restante:
         res.sin_ubicar = restante
         res.avisos.append("Unidades que no se pudieron ubicar: " +

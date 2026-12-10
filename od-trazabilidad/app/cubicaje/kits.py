@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from .core import Item, Placement, Restric, cascada, pack
 from .datos import Dims, get_dims_for
-from .mda import Posicion
+from .mda import Posicion, cod_zona
 from .sda import Bloque, Pallet, _cubicar_pallet, _items_de_pallet
 from .vb import clng
 
@@ -39,6 +39,7 @@ class LineaKit:
     pedido: str
     sucursal: str = ""
     fila: int = 0
+    zona: str = ""                 # VeV con zonas: las cajas del kit van en la zona de su línea
 
 
 def _n(sku) -> str:
@@ -61,7 +62,7 @@ def separar_kits(posiciones: list[Posicion], kits: dict[str, KitDef] | None,
         qty = clng(p.carga) if isinstance(p.carga, (int, float)) else 0
         if qty > 0:
             ped = str(p.pedido).strip() or f"_row{p.fila}"
-            lineas.append(LineaKit(kit=k, qty=qty, pedido=ped, fila=p.fila))
+            lineas.append(LineaKit(kit=k, qty=qty, pedido=ped, fila=p.fila, zona=str(getattr(p, "zona", "") or "").strip().upper()))
     return resto, lineas
 
 
@@ -270,9 +271,9 @@ def _items_kit(ln: LineaKit, dims, kk: int, alto: float = 0.0) -> list[Item]:
         vol = sum(d.L * d.w * d.h * q * n for (c, q), d in zip(ln.kit.componentes, dims))
         peso = sum(d.peso * q * n for (c, q), d in zip(ln.kit.componentes, dims))
         for (c, q), d in zip(ln.kit.componentes, dims):
-            out.append(Item(cod=c, desc=f"{d.desc or c} (kit {ln.kit.sku})", L=d.L, w=d.w, h=d.h, peso=d.peso,
+            out.append(Item(cod=cod_zona(c, ln.zona), desc=f"{d.desc or c} (kit {ln.kit.sku})", L=d.L, w=d.w, h=d.h, peso=d.peso,
                             apilable=d.apilable, inclinable=False, rotable=False, qty=q * n, fila=ln.fila, ped=ln.pedido,
-                            lote=lote, vol_lote=vol, peso_lote=peso, bloque=f"kit {ln.kit.sku} #{ln.fila}"))
+                            lote=lote, vol_lote=vol, peso_lote=peso, bloque=f"kit {ln.kit.sku} #{ln.fila}", zona=ln.zona))
     return out
 
 
@@ -324,12 +325,12 @@ def kits_partidos(placed: list[Placement], lineas: list[LineaKit]) -> list[str]:
     for ln in lineas:
         por_camion: dict[int, dict[str, int]] = {}
         for p in placed:
-            if p.desc.endswith(f"(kit {ln.kit.sku})") and p.ped == ln.pedido:
+            if p.desc.endswith(f"(kit {ln.kit.sku})") and p.ped == ln.pedido and p.zona == ln.zona:
                 d = por_camion.setdefault(p.container, {})
                 d[p.cod] = d.get(p.cod, 0) + p.n
         for cam, cant in por_camion.items():
-            kits = {cant.get(c, 0) // q for c, q in ln.kit.componentes}
-            sobrantes = any(cant.get(c, 0) % q for c, q in ln.kit.componentes)
+            kits = {cant.get(cod_zona(c, ln.zona), 0) // q for c, q in ln.kit.componentes}
+            sobrantes = any(cant.get(cod_zona(c, ln.zona), 0) % q for c, q in ln.kit.componentes)
             if len(kits) > 1 or sobrantes:
                 avisos.append(f"El kit {ln.kit.sku} quedó partido entre camiones (el camión {cam} no lleva "
                               "todos sus componentes).")

@@ -142,7 +142,8 @@ def orden_carga(full: dict) -> list[dict]:
         claves = sorted(propias_de, key=lambda k: (inicio_grupo[k[0]], pos.get(k[1], 10 ** 6), min(b["x"] for b in propias_de[k])))
         for n, (ped, cod) in enumerate(claves, start=1):
             propias, it = propias_de[(ped, cod)], meta.get(cod) or {"cod": cod}
-            filas.append({"camion": int(c.get("idx") or 1), "orden": n, "grupo": ped, "letra": it.get("letra", ""), "color": it.get("color", ""), "sku": cod,
+            filas.append({"camion": int(c.get("idx") or 1), "orden": n, "grupo": ped, "zona": it.get("zona", ""), "letra": it.get("letra", ""), "color": it.get("color", ""),
+                          "sku": str(cod).split("@", 1)[0],
                           "descripcion": it.get("desc", ""), "unidades": len(propias) * max(int(it.get("m") or 1), 1), "bultos": len(propias),
                           "desde": round(min(b["x"] for b in propias), 1), "hasta": round(max(b["x"] + b["dx"] for b in propias), 1)})
     return filas
