@@ -185,12 +185,18 @@ LEFT JOIN Ventas v ON b.GRUPO_SOP = v.grupoSop AND b.PRODUCT_ID = v.codigo
 WHERE b.TIPO = @TipoMesActual;
 """
 
+# Primera fecha de disponibilidad por producto. SQL Server ordena los NULL primero, así que una fila sin fecha (por la actualización
+# quedan filas con cantidad y sin fecha) le ganaba a la fecha real: se ordena dejando las filas sin fecha al final. Solo un producto
+# que no tiene ninguna fecha cae en una fila sin fecha.
 SQL_DISPONIBILIDAD = """
 SET NOCOUNT ON;
 SELECT t.codigoSap, t.cantidad, t.fechaDisponibilidad
 FROM (
     SELECT codigoSap, cantidad, fechaDisponibilidad,
-           ROW_NUMBER() OVER (PARTITION BY codigoSap ORDER BY fechaDisponibilidad ASC) AS rn
+           ROW_NUMBER() OVER (
+               PARTITION BY codigoSap
+               ORDER BY CASE WHEN fechaDisponibilidad IS NULL OR fechaDisponibilidad <= '19000101' THEN 1 ELSE 0 END,
+                        fechaDisponibilidad ASC) AS rn
     FROM od_disponibilidad_productos
 ) t
 WHERE t.rn = 1;

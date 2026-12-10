@@ -1795,3 +1795,21 @@ def test_el_plan_el_control_de_calidad_y_las_entregas_se_actualizan_sin_volver_a
     assert doc["resultado"]["filas"][0]["saldo"] == 90 and not doc["resultado"]["sin_plan"]
     assert c.post("/api/analisis/4009990999/actualizar").status_code == 404
     time.sleep(0.2)
+
+
+def test_la_primera_disponibilidad_ignora_las_filas_sin_fecha():
+    """Por la actualización quedan filas con cantidad y sin fecha: no deben ganarle a la primera fecha real."""
+    import sqlite3
+
+    from app.integrations import bases
+    cx = sqlite3.connect(":memory:")
+    cx.execute("CREATE TABLE od_disponibilidad_productos (codigoSap TEXT, cantidad INT, fechaDisponibilidad TEXT)")
+    cx.executemany("INSERT INTO od_disponibilidad_productos VALUES (?,?,?)", [
+        ("A", 50, None), ("A", 20, "2026-12-20"), ("A", 30, "2026-12-05"), ("A", 99, ""),     # manda 5-dic con 30, no la fila en blanco
+        ("B", 7, None), ("B", 8, "1900-01-01"),                                              # sin ninguna fecha real: cae en una fila sin fecha
+        ("C", 5, "2027-01-10")])
+    sql = bases.SQL_DISPONIBILIDAD.replace("SET NOCOUNT ON;", "")
+    filas = {c: (q, f) for c, q, f in cx.execute(sql).fetchall()}
+    assert filas["A"] == (30, "2026-12-05")
+    assert filas["C"] == (5, "2027-01-10")
+    assert filas["B"][1] in (None, "", "1900-01-01")
