@@ -44,10 +44,6 @@ class Item:                      # Public Type TItem
     fila: int = 0
     ped: str = ""
     suc: str = ""
-    lote: int = 0                # kits: las cajas de un mismo lote de kits se cargan seguidas (ver kits._items_kit); 0 = no es de un kit
-    vol_lote: float = 0.0        # volumen y peso del lote completo: así el ordenamiento por volumen/peso mueve el lote entero, no caja por caja
-    peso_lote: float = 0.0
-    bloque: str = ""             # kits: todos los lotes de una línea de kit forman un solo bloque (VeV) y se van encadenando uno junto al otro
 
 
 @dataclass
@@ -163,30 +159,22 @@ def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: 
     ordn = list(range(i_from, i_to + 1))
     m = len(ordn)
     if not restric.respetarOrden:
-        # Burbuja idéntica a la del VBA (estable; mismas tolerancias). Las cajas de un lote de kits se ordenan por el volumen y el peso del
-        # lote completo, y entre lotes iguales por orden de creación: así el lote no se parte ni se intercala con otro.
-        def _vp(it):
-            return (it.vol_lote, it.peso_lote) if it.lote else (it.L * it.w * it.h, it.peso)
+        # Burbuja idéntica a la del VBA (estable; mismas tolerancias)
         for a in range(1, m):
             for b in range(0, m - a):
                 s1, s2 = ordn[b], ordn[b + 1]
-                v1, p1 = _vp(items[s1])
-                v2, p2 = _vp(items[s2])
-                l1, l2 = items[s1].lote, items[s2].lote
+                v1 = items[s1].L * items[s1].w * items[s1].h
+                v2 = items[s2].L * items[s2].w * items[s2].h
                 worse = False
                 if restric.ordenarPorVolumen:
                     if v1 < v2 - 1e-6:
                         worse = True
-                    elif abs(v1 - v2) <= 1e-6 and p1 < p2 - 1e-6:
-                        worse = True
-                    elif abs(v1 - v2) <= 1e-6 and abs(p1 - p2) <= 1e-6 and l1 and l2 and l1 > l2:
+                    elif abs(v1 - v2) <= 1e-6 and items[s1].peso < items[s2].peso - 1e-6:
                         worse = True
                 else:
-                    if p1 < p2 - 1e-6:
+                    if items[s1].peso < items[s2].peso - 1e-6:
                         worse = True
-                    elif abs(p1 - p2) <= 1e-6 and v1 < v2:
-                        worse = True
-                    elif abs(p1 - p2) <= 1e-6 and abs(v1 - v2) <= 1e-6 and l1 and l2 and l1 > l2:
+                    elif abs(items[s1].peso - items[s2].peso) <= 1e-6 and v1 < v2:
                         worse = True
                 if worse:
                     ordn[b], ordn[b + 1] = ordn[b + 1], ordn[b]
@@ -214,21 +202,18 @@ def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: 
     else:
         suc_prev, fin_p, fin_pp, x_min_suc = "", 0, 0, 0
         fines: list[int] = []                           # VeV: dónde terminó cada bloque de producto
-        bloque_prev, ancla_lote = "", None              # kits: dónde quedó la última caja puesta de la línea de kit en curso
         for si in ordn:
             if items[si].qty <= 0:
                 continue
-            if items[si].bloque != bloque_prev:
-                bloque_prev, ancla_lote = items[si].bloque, None
             if restric.ventanaVeV >= 0:
-                clave = f"{items[si].ped}|{items[si].bloque or items[si].cod}"
+                clave = f"{items[si].ped}|{items[si].cod}"
                 if clave != suc_prev:
                     if suc_prev != "":
                         fines.append(_frontera_x(est.hm))
                     suc_prev = clave
                     pos = len(fines) - 1 - restric.ventanaVeV         # el bloque nuevo puede invadir a los N anteriores
                     x_min_suc = fines[pos] if pos >= 0 else 0
-                ancla_lote = _colocar_columnas_sku(items[si], cL, cW, ch, restric, est, placed, acum, x_min_suc, ancla_lote)
+                _colocar_columnas_sku(items[si], cL, cW, ch, restric, est, placed, acum, x_min_suc)
                 continue
             clave = f"{items[si].ped}|{items[si].cod}" if restric.bloquePorProducto else items[si].suc
             if (restric.bloquePorSuc or restric.bloquePorProducto) and clave != suc_prev:
@@ -238,7 +223,7 @@ def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: 
                 # sucursales: el bloque nuevo puede invadir al anterior; productos: arranca donde terminó el anterior
                 x_min_suc = _frontera_x(est.hm) if restric.bloquePorProducto else fin_pp
                 suc_prev = clave
-            ancla_lote = _colocar_columnas_sku(items[si], cL, cW, ch, restric, est, placed, acum, x_min_suc, ancla_lote)
+            _colocar_columnas_sku(items[si], cL, cW, ch, restric, est, placed, acum, x_min_suc)
 
 
 def pack(items: list[Item], box: Box, restric: Restric, placed: list[Placement]) -> int:
@@ -338,12 +323,9 @@ def _unid_restante(items: list[Item]) -> int:
 # Geometría interna
 # ---------------------------------------------------------------------------
 def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Restric,
-                          est: _Estado, placed: list[Placement], acum: dict, x_min_cell: int, ancla0=None):
-    """Coloca las columnas de un producto. `ancla0` es dónde quedó la caja anterior del mismo lote de kits: las cajas de un kit se buscan
-    lo más cerca posible unas de otras. Devuelve dónde quedó la última (x, y, cx, cy), o `ancla0` si no se puso nada."""
+                          est: _Estado, placed: list[Placement], acum: dict, x_min_cell: int):
     vol_u = it.L * it.w * it.h / 1_000_000.0
-    ancla = ancla0 if it.lote else None
-    ultima = ancla0
+    ancla = None
     while it.qty > 0:
         if restric.topeUnidades > 0 and acum["unid"] >= restric.topeUnidades:
             break
@@ -357,9 +339,8 @@ def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Re
         bx, by, bz, bOL, bOW, bOH, bcx, bcy = r
         if restric.ventanaVeV >= 0:
             bx, by = _pegar(it, restric, est, bx, by, bz, bcx, bcy, bOL, bOW)
-        if (restric.ventanaVeV >= 0 and restric.juntarVeV) or it.lote:
+        if restric.ventanaVeV >= 0 and restric.juntarVeV:
             ancla = (bx, by, bcx, bcy)
-        ultima = (bx, by, bcx, bcy)
         if it.apilable and restric.usaApilable and not restric.capas:
             cap_z = vb_int((ch - bz + EPS) / bOH)
         else:
@@ -389,7 +370,6 @@ def _colocar_columnas_sku(it: Item, cL: float, cW: float, ch: float, restric: Re
             _agregar_cand(est, bx, by + bcy)
             _agregar_cand(est, bx, by)
             _podar_cand(est, ch)
-    return ultima
 
 
 def _pegar(it: Item, restric: Restric, est: _Estado, gx: int, gy: int, z: float, cx: int, cy: int, oL: float, oW: float) -> tuple[int, int]:

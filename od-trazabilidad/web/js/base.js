@@ -379,14 +379,6 @@ function renderNav(){
   pintar($('#nav'), html);
 }
 
-/* Un visor 3D que se quita de la pantalla devuelve su contexto WebGL al navegador de inmediato. Sin esto, cada vez que se vuelve a una pantalla
-   con visor queda uno más ocupado hasta que el navegador recoge basura, y tras un rato ya no puede crear más (el 3D queda en blanco). */
-function soltarVisores(n){
-  if (!n || n.nodeType !== 1) return;
-  const fr = n.tagName === 'IFRAME' ? [n] : [...n.querySelectorAll('iframe')];
-  for (const f of fr){ try { const w = f.contentWindow; if (w && w.liberarGL) w.liberarGL(); } catch(e){ /* otro origen o ya cerrado */ } }
-}
-
 /* Redibuja solo lo que cambió (morphdom): no se pierden scroll, foco ni iframes al llegar datos nuevos */
 function pintar(el, html){
   if (!el) return;
@@ -395,7 +387,6 @@ function pintar(el, html){
   morphdom(el, destino, {
     childrenOnly: true,
     getNodeKey: n => n.nodeType === 1 ? (n.id || n.getAttribute('data-k') || undefined) : undefined,
-    onBeforeNodeDiscarded(n){ soltarVisores(n); return true; },
     onBeforeElUpdated(de, a){
       if (de.isEqualNode(a)) return false;
       // lo que la persona está tocando manda sobre lo que dice el servidor

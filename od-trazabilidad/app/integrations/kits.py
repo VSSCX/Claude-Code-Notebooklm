@@ -28,47 +28,34 @@ def norm_sku(v) -> str:
     return re.sub(r"^0+(?=\d)", "", str(v).strip())
 
 
-# Los kits principales vienen de fábrica. Se cargan una sola vez en cada instalación; si alguien los borra o los cambia, no se vuelven a poner.
-# Cada versión de la lista agrega únicamente los kits de esa versión (los de versiones anteriores que alguien borró no reaparecen).
-# Kit -> (descripción, [(componente, cantidad por kit)]).
-KITS_POR_VERSION = {
-    1: {   # Plantilla_Kits_2.xlsx: hornos empotrables con su encimera y su campana
-        "240099562": ("KIT EMPOTRABLE OM6TX-KM4TX-DM6SS", [("900276733", 1), ("900276748", 1), ("946522186", 1)]),
-        "240099561": ("KIT EMPOTRABLE OM6TB-KM4GX-DM6SS", [("900276730", 1), ("900276746", 1), ("946522186", 1)]),
-        "240099564": ("KIT EMPOTRABLE OM6TB-KM4CX-DM6SS", [("900276730", 1), ("900276747", 1), ("946522186", 1)]),
-    },
-    2: {   # aire acondicionado: unidad interior + unidad exterior (modelo EAIX... / EAIE...)
-        "240093663": ("KIT AIRE ACONDICIONADO EAIX09G5MABXW", [("240089951", 1), ("240089952", 1)]),
-        "240093660": ("KIT AIRE ACONDICIONADO EAIX12G5MABXW", [("240089953", 1), ("240089945", 1)]),
-        "240093664": ("KIT AIRE ACONDICIONADO EAIX18G5MABXW", [("240089946", 1), ("240089947", 1)]),
-    },
+# Los kits principales vienen de fábrica (Plantilla_Kits_2.xlsx): hornos empotrables con su encimera y su campana. Se cargan una sola vez en
+# cada instalación; si alguien los borra o los cambia, no se vuelven a poner. Una versión nueva de la lista (otro número) agrega solo los que
+# todavía no existen. Kit -> (descripción, [(componente, cantidad por kit)]).
+SEMILLA_VERSION = 1
+KITS_BASE = {
+    "240099562": ("KIT EMPOTRABLE OM6TX-KM4TX-DM6SS", [("900276733", 1), ("900276748", 1), ("946522186", 1)]),
+    "240099561": ("KIT EMPOTRABLE OM6TB-KM4GX-DM6SS", [("900276730", 1), ("900276746", 1), ("946522186", 1)]),
+    "240099564": ("KIT EMPOTRABLE OM6TB-KM4CX-DM6SS", [("900276730", 1), ("900276747", 1), ("946522186", 1)]),
 }
-SEMILLA_VERSION = max(KITS_POR_VERSION)
-KITS_BASE = {sku: v for kits in KITS_POR_VERSION.values() for sku, v in kits.items()}
 _CLAVE_SEMILLA = "semilla_kits"
 
 
 def asegurar_semilla(s: Session) -> int:
     """Deja cargados los kits de fábrica que falten, una sola vez por versión de la lista. Devuelve cuántos agregó."""
     marca = s.get(Config, _CLAVE_SEMILLA)
-    hecha = 0
     if marca is not None:
         try:
-            hecha = int(json.loads(marca.valor).get("version", 0))
+            if int(json.loads(marca.valor).get("version", 0)) >= SEMILLA_VERSION:
+                return 0
         except (ValueError, TypeError, AttributeError):
-            hecha = 0
-    if hecha >= SEMILLA_VERSION:
-        return 0
+            pass
     existentes = set(s.scalars(select(Kit.sku)).all())
     nuevos = 0
-    for version, kits in sorted(KITS_POR_VERSION.items()):
-        if version <= hecha:
+    for sku, (desc, comps) in KITS_BASE.items():
+        if sku in existentes:
             continue
-        for sku, (desc, comps) in kits.items():
-            if sku in existentes:
-                continue
-            s.add(Kit(sku=sku, descripcion=desc, componentes=[KitComponente(sku=c, cantidad=q) for c, q in comps]))
-            nuevos += 1
+        s.add(Kit(sku=sku, descripcion=desc, componentes=[KitComponente(sku=c, cantidad=q) for c, q in comps]))
+        nuevos += 1
     if marca is None:
         marca = Config(clave=_CLAVE_SEMILLA)
     marca.valor = json.dumps({"version": SEMILLA_VERSION}, ensure_ascii=False)

@@ -140,38 +140,4 @@ def sugerir_medidas(q: str = "", s: Session = Depends(get_session)):
                     "medidas": f"{m.largo:g} × {m.ancho:g} × {m.alto:g} cm",
                     "largo": m.largo, "ancho": m.ancho, "alto": m.alto, "peso": m.peso,
                     "max_camion": m.max_camion, "max_pallet": m.max_pallet})
-    # los kits (SKU propio que reúne varias cajas) también se pueden agregar: se buscan por SKU o por descripción
-    kits = _kits_sugeridos(s, t)
-    return {"sugerencias": (kits + out)[:20]}
-
-
-def _kits_sugeridos(s: Session, texto: str) -> list[dict]:
-    """Kits que coinciden con lo escrito, con la lista de sus componentes y sus medidas (las de cada caja)."""
-    from sqlalchemy import or_
-    from sqlalchemy import select as _sel
-
-    from ...integrations import kits as kits_mod
-    from ...models import Kit, Medida
-    if kits_mod.asegurar_semilla(s):
-        s.commit()
-    p = f"%{texto}%"
-    kits = s.scalars(_sel(Kit).where(or_(Kit.sku.like(p), Kit.descripcion.like(p))).order_by(Kit.sku).limit(10)).all()
-    if not kits:
-        return []
-    skus = {kits_mod.norm_sku(c.sku) for k in kits for c in k.componentes}
-    medidas = {m.sku: m for m in s.scalars(_sel(Medida).where(Medida.sku.in_(skus))).all()}
-    out = []
-    for k in kits:
-        comps, faltan = [], []
-        for c in k.componentes:
-            m = medidas.get(kits_mod.norm_sku(c.sku))
-            if m is None:
-                faltan.append(c.sku)
-            comps.append({"sku": c.sku, "cantidad": c.cantidad, "descripcion": m.descripcion if m else "",
-                          "medidas": f"{m.largo:g} × {m.ancho:g} × {m.alto:g} cm" if m else "", "peso": m.peso if m else 0})
-        n = sum(c["cantidad"] for c in comps)
-        out.append({"sku": k.sku, "descripcion": k.descripcion or k.sku, "kit": True, "piezas": 1, "caja_master": False,
-                    "medidas": f"Kit de {n} caja{'s' if n != 1 else ''}", "componentes": comps, "sin_medidas": faltan,
-                    "largo": 0, "ancho": 0, "alto": 0, "peso": sum(c["peso"] * c["cantidad"] for c in comps),
-                    "max_camion": 0, "max_pallet": 0})
-    return out
+    return {"sugerencias": out[:20]}

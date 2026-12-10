@@ -272,8 +272,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
 
     # Grupos de carga: el 1 va al fondo y cada grupo empieza donde terminó el anterior. Es el mismo mecanismo
     # de bloques de un predistribuido, con el grupo en lugar de la sucursal.
-    grupos = [x for x in (body.get("grupos") or []) if cache.get(domain.norm_sku(x.get("sku")).lower()) is not None
-              or domain.norm_sku(x.get("sku")) in kits]
+    grupos = [x for x in (body.get("grupos") or []) if cache.get(domain.norm_sku(x.get("sku")).lower()) is not None]
     por_grupos = bool(grupos) and not pre and str(body.get("destino") or "").upper() != "STOCK"
     if por_grupos:
         pre = _reparto_por_grupos(grupos)
@@ -329,25 +328,6 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
     for l in lineas:
         sku = domain.norm_sku(l.get("sku"))
         d = cache.get(sku.lower())
-        if d is None and sku in kits:
-            # un kit se muestra con sus cajas: cada componente con su letra y su color, los mismos que dibuja el visor
-            comps = []
-            for c, q in kits[sku].componentes:
-                if c not in orden:
-                    orden[c] = (_letra(siguiente), PALETA[siguiente % len(PALETA)])
-                    siguiente += 1
-                dc = cache.get(c.lower())
-                comps.append({"sku": c, "cantidad": q, "descripcion": (dc.desc if dc else "") or c,
-                              "medidas": f"{dc.L:g} × {dc.w:g} × {dc.h:g} cm" if dc else "",
-                              "largo": dc.L if dc else 0, "ancho": dc.w if dc else 0, "alto": dc.h if dc else 0,
-                              "peso": dc.peso if dc else 0, "apilable": dc.apilable if dc else None,
-                              "letra": orden[c][0], "color": orden[c][1]})
-            n = sum(x["cantidad"] for x in comps)
-            detalle[sku] = {"kit": True, "componentes": comps, "piezas": 1, "master": False, "caja": 0,
-                            "descripcion": kits[sku].desc or sku, "medidas": f"Kit de {n} caja{'s' if n != 1 else ''}",
-                            "peso": sum((x["peso"] or 0) * x["cantidad"] for x in comps),
-                            "letra": comps[0]["letra"] if comps else "", "color": comps[0]["color"] if comps else ""}
-            continue
         if sku not in orden:
             orden[sku] = (_letra(siguiente), PALETA[siguiente % len(PALETA)])
             siguiente += 1

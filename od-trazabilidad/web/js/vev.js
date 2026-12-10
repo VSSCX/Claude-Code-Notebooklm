@@ -178,7 +178,7 @@ function vistaVev(){
                   <div class="vev-agregar"><input type="search" data-vev-q value="${esc(v.q)}" placeholder="Agregar producto: SKU o descripción" autocomplete="off" aria-label="Agregar producto">
                     <input type="number" min="1" data-vev-qty value="${esc(v.qty)}" aria-label="Unidades"><button type="button" class="btn sm" data-vev="agregar">${ICON.plus}</button></div>
                   ${g.lineas.length ? `<ul class="vev-lista">${g.lineas.map((l, i) => `<li class="${desc.has(l.sku) ? 'sin' : ''}" data-k="vl-${gi}-${esc(l.sku)}"><span class="code">${esc(l.sku)}</span>
-                    <span class="nom" title="${esc((det[l.sku] || {}).descripcion || '')}">${desc.has(l.sku) ? '<span class="tag warn">sin medidas</span>' : det[l.sku] ? `${det[l.sku].kit ? '<span class="tag info" title="Kit: sus cajas van juntas">kit</span> ' : ''}${esc(String(det[l.sku].descripcion || '').replace(l.sku, '').trim())}` : d && d.camiones ? '<span class="tag">kit</span>' : ''}</span>
+                    <span class="nom" title="${esc((det[l.sku] || {}).descripcion || '')}">${desc.has(l.sku) ? '<span class="tag warn">sin medidas</span>' : det[l.sku] ? esc(String(det[l.sku].descripcion || '').replace(l.sku, '').trim()) : d && d.camiones ? '<span class="tag">kit</span>' : ''}</span>
                     <input class="qty" type="number" min="0" value="${l.qty}" data-vev-cant="${i}" aria-label="Unidades de ${esc(l.sku)}">
                     <button type="button" class="btn quiet sm icon" data-vev-quitar="${i}" aria-label="Quitar ${esc(l.sku)}" title="Quitar">${ICON.x}</button></li>`).join('')}</ul>`
                     : `<p class="small muted">Este grupo está vacío: agrega productos o quítalo.</p>`}</div>` : ''}

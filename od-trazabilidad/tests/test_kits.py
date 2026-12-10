@@ -148,35 +148,3 @@ def test_un_producto_por_pallet_la_caja_master_y_las_sueltas_del_mismo_sku_compa
     res = cubicaje_sda_stock([_pos("a", 20)], cache, 120, 100, 150, True, ["1"], por_producto=True)    # 3 cajas + 2 sueltas
     prod = _productos_por_pallet(res)
     assert len(prod) == 1 and {p["tipo"] for p in res.pallets} == {"Mono"}
-
-
-def _hueco(p, q):
-    """Separación (cm) entre las plantas de dos columnas de cajas: 0 si se tocan."""
-    dx = max(p.x - (q.x + q.oL), q.x - (p.x + p.oL), 0)
-    dy = max(p.y - (q.y + q.oW), q.y - (p.y + p.oW), 0)
-    return dx + dy
-
-
-def test_las_cajas_de_un_kit_quedan_juntas_y_no_en_bloques_separados():
-    """Antes iban todos los hornos, luego todas las encimeras...: con 100 kits la caja de un kit podía quedar a 5 m de las otras."""
-    from app.cubicaje.mda import cubicaje_mda
-    box = [Box(tipo="Rampla", L=1540, w=245, h=235)]
-    for vev in (False, True):
-        res = cubicaje_mda([_pos("KIT1", 100)], ["1"], CACHE, box, kits={"KIT1": KIT}, vev=vev)
-        total = defaultdict(int)
-        for p in res.placed:
-            total[p.cod] += p.n
-        assert dict(total) == {"horno": 100, "encim": 100, "campana": 100} and not res.sin_ubicar
-        peor = max(min(_hueco(p, q) for q in res.placed if q.cod == otro)
-                   for p in res.placed for otro in ("horno", "encim", "campana") if otro != p.cod)
-        assert peor <= 120, f"vev={vev}: una caja del kit quedó a {peor:.0f} cm de otra del mismo kit"
-
-
-def test_los_lotes_de_kits_no_se_mezclan_con_otros_productos_al_ordenar():
-    from app.cubicaje.mda import cubicaje_mda
-    box = [Box(tipo="Rampla", L=1540, w=245, h=235)]
-    res = cubicaje_mda([_pos("KIT1", 20), _pos("gigante", 3, "2")], ["1", "2"], CACHE, box, kits={"KIT1": KIT})
-    unidades = defaultdict(int)
-    for p in res.placed:
-        unidades[p.cod] += p.n
-    assert dict(unidades) == {"horno": 20, "encim": 20, "campana": 20, "gigante": 3} and not res.sin_ubicar

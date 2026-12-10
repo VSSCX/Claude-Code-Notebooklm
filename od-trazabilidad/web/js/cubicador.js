@@ -454,21 +454,7 @@ function seccionAjustes(){
 /* Ficha de un producto de la carga: largo, ancho, alto y peso de la unidad (o de la caja master si la línea es una caja).
    Salen del cubicaje; mientras no se calcula, de lo que trajo el buscador. */
 const dimTxt = x => (+x).toLocaleString('es-CL', {maximumFractionDigits: 1});
-/* Un kit se cubica como las cajas de sus componentes, juntas: se muestra cada caja con su letra, sus medidas y su peso */
-function fichaKit(l, d, info){
-  const comps = d.componentes || info.componentes || [], qty = +l.qty || 0;
-  const peso = comps.reduce((a, x) => a + (+x.peso || 0) * (+x.cantidad || 1), 0);
-  const falta = (info.sin_medidas || []);
-  return `<ul class="kit-comps" aria-label="Cajas del kit ${esc(l.sku)}">${comps.map(x => `<li>
-      ${x.letra ? `<button class="letra mini" style="background:${esc(x.color)};color:${tintaSobre(x.color)}" data-cub-filtro="${esc(x.sku)}" aria-pressed="${UI.cubFiltro === x.sku}" title="Aislar esta caja en el 3D" aria-label="Aislar ${esc(x.sku)} en el 3D">${esc(x.letra)}</button>` : '<span class="letra mini vacia"></span>'}
-      <span class="kc-t"><span class="code">${esc(x.sku)}</span>${x.cantidad > 1 ? ` <b class="num">× ${fmt(x.cantidad)}</b>` : ''}<small>${esc(x.descripcion || '')}</small></span>
-      <span class="kc-m num">${x.medidas ? esc(x.medidas) : '<span class="tag err">sin medidas</span>'}${x.peso ? ` · ${fmt(x.peso)} kg` : ''}</span></li>`).join('')}</ul>
-    <ul class="item-hechos small"><li>Cada kit lleva ${fmt(comps.reduce((a, x) => a + (+x.cantidad || 1), 0))} cajas: se cargan juntas, una al lado de la otra, cada una con sus medidas.</li>
-    ${peso && qty ? `<li>Esta línea pesa ≈ <b class="num">${fmt(Math.round(peso * qty))}</b> kg</li>` : ''}
-    ${falta.length ? `<li><span class="tag err">sin medidas</span> ${esc(falta.join(', '))}: no se carga hasta que estén en la Base de Medidas.</li>` : ''}</ul>`;
-}
 function fichaProducto(l, d, info, bultos){
-  if (d.kit || info.kit) return fichaKit(l, d, info);
   const num = v => v == null || v === '' || isNaN(+v) ? null : +v;
   let L = num(d.largo ?? info.largo), W = num(d.ancho ?? info.ancho), H = num(d.alto ?? info.alto);
   if (L == null){                                                // sin números: se leen del texto «70 × 75 × 185 cm»
@@ -521,15 +507,13 @@ function vistaCubicador(){
   const filas = lineas.map((l, i) => {
     const d = det[l.sku] || {}, info = UI.cubInfo[l.sku] || {};
     const color = d.color || PALETA_CUB[i % PALETA_CUB.length];
-    const esKit = !!(d.kit || info.kit), comps = esKit ? (d.componentes || info.componentes || []) : [];
-    const sinMedidas = (c.desconocidos || []).includes(l.sku) || (esKit && (d.kit ? comps.some(x => !x.medidas) : (info.sin_medidas || []).length > 0));
+    const sinMedidas = (c.desconocidos || []).includes(l.sku);
     const abierto = UI.cubAbierto === l.sku, desc = d.descripcion || info.descripcion || '';
     return `<li class="item ${sinMedidas ? 'faltante' : ''} ${abierto ? 'abierto' : ''}" data-k="it-${esc(l.sku)}" data-cubsku="${esc(l.sku)}">
       <div class="item-fila">
-        ${esKit ? `<span class="letras-kit" title="Cajas del kit: ${esc(comps.map(x => x.sku).join(', '))}">${comps.map(x => `<span class="letra mini" style="background:${esc(x.color)};color:${tintaSobre(x.color)}">${esc(x.letra)}</span>`).join('')}</span>`
-        : `<button class="letra" style="background:${esc(color)};color:${tintaSobre(color)}" data-cub-filtro="${esc(l.sku)}" aria-pressed="${UI.cubFiltro === l.sku}" title="Aislar este producto en el 3D" aria-label="Aislar ${esc(l.sku)} en el 3D">${esc(d.letra || letraItem(i))}</button>`}
+        <button class="letra" style="background:${esc(color)};color:${tintaSobre(color)}" data-cub-filtro="${esc(l.sku)}" aria-pressed="${UI.cubFiltro === l.sku}" title="Aislar este producto en el 3D" aria-label="Aislar ${esc(l.sku)} en el 3D">${esc(d.letra || letraItem(i))}</button>
         <button class="cuerpo" data-cub-abrir="${esc(l.sku)}" aria-expanded="${abierto}" aria-controls="det-${esc(l.sku)}" title="${abierto ? 'Ocultar' : 'Ver'} largo, ancho, alto y peso">
-          <span class="l1"><span class="code">${esc(l.sku)}</span>${esKit ? '<span class="tag info" title="Kit: se cubica con las cajas de sus componentes, juntas">kit</span>' : ''}${sinMedidas ? '<span class="tag err" title="No se cubica hasta que tenga medidas">no se carga · sin medidas</span>' : ''}</span>
+          <span class="l1"><span class="code">${esc(l.sku)}</span>${sinMedidas ? '<span class="tag err" title="No se cubica hasta que tenga medidas">no se carga · sin medidas</span>' : ''}</span>
           <span class="chev">${ICON.chevronAbajo}</span>
           <span class="l2">${esc(desc)}</span>
           ${(d.medidas || info.medidas) ? `<span class="l3 num">${esc(d.medidas || info.medidas)}${resB[i].caja ? ` · ${fmt(resB[i].bultos)} bultos de ${resB[i].caja} un.` : ''}</span>` : ''}
@@ -548,8 +532,8 @@ function vistaCubicador(){
   const sugerencias = UI.cubSug.length ? `<ul class="sug" id="sug-lista" role="listbox" aria-label="Productos encontrados">${UI.cubSug.map((x, k) => {
       const n = (lineas.find(l => l.sku === x.sku) || {}).qty;
       return `<li role="presentation"><button role="option" id="sug-${k}" tabindex="-1" aria-selected="${k === UI.cubSel}" data-cub-sug="${esc(x.sku)}" ${k === UI.cubSel ? 'class="sel"' : ''}>
-        <span class="l1"><span class="code">${esc(x.sku)}</span>${x.kit ? `<span class="tag info">kit · ${fmt((x.componentes || []).length)} productos</span>` : ''}${x.caja_master ? `<span class="tag warn">caja master ×${x.piezas}</span>` : ''}${n ? `<span class="tag ink">ya van ${fmt(n)}</span>` : ''}</span>
-        <span class="l2">${esc(x.descripcion)} · ${x.kit ? esc((x.componentes || []).map(k => k.sku + (k.cantidad > 1 ? '×' + k.cantidad : '')).join(' + ')) : esc(x.medidas)}</span></button></li>`; }).join('')}</ul>`
+        <span class="l1"><span class="code">${esc(x.sku)}</span>${x.caja_master ? `<span class="tag warn">caja master ×${x.piezas}</span>` : ''}${n ? `<span class="tag ink">ya van ${fmt(n)}</span>` : ''}</span>
+        <span class="l2">${esc(x.descripcion)} · ${esc(x.medidas)}</span></button></li>`; }).join('')}</ul>`
     : (UI.cubQ.trim().length >= 2 ? '<p class="small muted sin-res">Sin coincidencias en la Base de Medidas.</p>' : '');
 
   /* --- reparto por sucursal cargado (predistribuido) --- */
