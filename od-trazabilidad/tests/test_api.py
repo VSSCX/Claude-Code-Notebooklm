@@ -1723,7 +1723,7 @@ def test_kits_se_cargan_desde_excel_se_reemplazan_y_se_borran(c, tmp_path):
     assert c.get("/api/kits?buscar=KIT-2").json()["filas"][0]["componentes"] == [{"sku": "900276671", "cantidad": 3}]
     assert c.post("/api/kits/importar", files={"file": ("kits.txt", b"x")}).status_code == 422
     assert c.delete("/api/kits/KIT-2").status_code == 200 and c.delete("/api/kits/KIT-2").status_code == 404
-    assert c.get("/api/kits").json()["total"] == 1 + 3                   # KIT-1 y los tres de fábrica
+    assert c.get("/api/kits").json()["total"] == 1 + 6                   # KIT-1 y los seis de fábrica
     pl = c.get("/api/kits/plantilla")
     assert pl.status_code == 200 and pl.content[:2] == b"PK"
     # la plantilla se puede cargar tal cual
@@ -1733,46 +1733,94 @@ def test_kits_se_cargan_desde_excel_se_reemplazan_y_se_borran(c, tmp_path):
 def test_los_tres_kits_principales_vienen_de_fabrica_y_no_se_vuelven_a_poner(c):
     d = c.get("/api/kits").json()
     por_sku = {k["sku"]: k for k in d["filas"]}
-    assert set(por_sku) == {"240099562", "240099561", "240099564"} and d["total"] == 3
+    assert set(por_sku) == {"240099562", "240099561", "240099564", "240093663", "240093660", "240093664"} and d["total"] == 6
     k = por_sku["240099562"]
     assert k["descripcion"] == "KIT EMPOTRABLE OM6TX-KM4TX-DM6SS"
     assert [(x["sku"], x["cantidad"]) for x in k["componentes"]] == [("900276733", 1), ("900276748", 1), ("946522186", 1)]
     assert [x["sku"] for x in por_sku["240099564"]["componentes"]] == ["900276730", "900276747", "946522186"]
+    # aire acondicionado: cada kit es la unidad interior + la exterior
+    assert {k: [x["sku"] for x in por_sku[k]["componentes"]] for k in ("240093663", "240093660", "240093664")} == {
+        "240093663": ["240089951", "240089952"], "240093660": ["240089953", "240089945"], "240093664": ["240089946", "240089947"]}
     # el que se borra no vuelve a aparecer; los cambios que alguien haga se respetan
     assert c.delete("/api/kits/240099561").status_code == 200
-    assert {k["sku"] for k in c.get("/api/kits").json()["filas"]} == {"240099562", "240099564"}
+    assert {k["sku"] for k in c.get("/api/kits").json()["filas"]} == {"240099562", "240099564", "240093663", "240093660", "240093664"}
     from app.db import SessionLocal
     from app.integrations import kits
     with SessionLocal() as s:
-        assert kits.asegurar_semilla(s) == 0 and set(kits.definiciones(s)) == {"240099562", "240099564"}
+        assert kits.asegurar_semilla(s) == 0 and set(kits.definiciones(s)) == {"240099562", "240099564", "240093663", "240093660", "240093664"}
 
 
-def test_un_kit_se_cubica_con_las_medidas_de_sus_componentes(c, tmp_path, monkeypatch):
+def test_una_instalacion_con_la_lista_antigua_recibe_solo_los_kits_nuevos(c):
+    """La versión 2 de la lista agrega los de aire acondicionado, sin devolver el que alguien borró de la versión 1."""
+    from app.db import SessionLocal
+    from app.integrations import kits
+    from app.models import Config, Kit
+    with SessionLocal() as s:
+        kits.asegurar_semilla(s)                                 # instalación nueva: queda la lista de fábrica...
+        for k in s.query(Kit).filter(Kit.sku.in_(["240093663", "240093660", "240093664", "240099561"])).all():
+            s.delete(k)                                          # ...y esto la deja como una instalación antigua que borró un kit
+        s.get(Config, "semilla_kits").valor = '{"version": 1}'
+        s.flush()
+        assert kits.asegurar_semilla(s) == 3
+        assert set(kits.definiciones(s)) == {"240099562", "240099564", "240093663", "240093660", "240093664"}
+        s.rollback()
+
+
+def _medidas_kits_cocina(c, tmp_path):
     from app.config import settings
-    _cargar_medidas_basicas(c, tmp_path)
     plantilla = tmp_path / "p.html"; plantilla.write_text("X __CUBICAJE_JSON__", encoding="utf-8")
     object.__setattr__(settings, "plantilla_visor", str(plantilla))
-    with open(_archivo_medidas(tmp_path, [["1001", "1001 HORNO CHICO", 1, 30, 30, 30, 5, "Y", "N", "N", 500, 40],
-                                          ["1002", "1002 ENCIMERA", 1, 40, 20, 20, 5, "Y", "N", "N", 500, 40]]), "rb") as fh:
+    filas = [["900276730", "900276730 HORNO OM6TB", 1, 60, 60, 60, 30, "Y", "N", "N", 500, 40],
+             ["900276746", "900276746 ENCIMERA KM4GX", 1, 60, 50, 12, 10, "Y", "N", "N", 500, 40],
+             ["946522186", "946522186 CAMPANA DM6SS", 1, 90, 50, 30, 12, "Y", "N", "N", 500, 40],
+             ["240089951", "EAIS09G5MABXW INTERIOR", 1, 85, 30, 30, 11, "Y", "N", "N", 500, 40],
+             ["240089952", "EAIE09G5MABXW EXTERIOR", 1, 80, 55, 40, 28, "Y", "N", "N", 500, 40]]
+    with open(_archivo_medidas(tmp_path, filas), "rb") as fh:
         c.post("/api/medidas/importar", files={"file": ("Base de Medidas.xlsm", fh.read())})
-    c.post("/api/kits/importar", files={"file": ("k.xlsx", _excel_kits(tmp_path, [
-        ["KITX", "Kit horno + encimera", "1001", 1], ["KITX", "", "1002", 1]]))})
-    d = c.post("/api/cubicaje-libre", json={"lineas": [{"sku": "KITX", "qty": 20}], "modo": "SDA STOCK",
-                                            "caja_master": "SIN CAJA MASTER", "cliente": "SODIMAC"})
+
+
+def test_el_buscador_del_cubicador_encuentra_los_kits_con_sus_componentes(c, tmp_path):
+    _medidas_kits_cocina(c, tmp_path)
+    for q in ("240099561", "OM6TB-KM4GX"):                     # por SKU y por descripción
+        s = c.get("/api/medidas/sugerir", params={"q": q}).json()["sugerencias"]
+        k = next(x for x in s if x["sku"] == "240099561")
+        assert k["kit"] and [x["sku"] for x in k["componentes"]] == ["900276730", "900276746", "946522186"]
+        assert k["componentes"][0]["medidas"] == "60 × 60 × 60 cm" and k["sin_medidas"] == [] and k["medidas"] == "Kit de 3 cajas"
+    # sin la medida de un componente se avisa cuál falta
+    s = c.get("/api/medidas/sugerir", params={"q": "240099562"}).json()["sugerencias"]
+    assert s[0]["sku"] == "240099562" and set(s[0]["sin_medidas"]) == {"900276733", "900276748"}
+    assert not any(x.get("kit") for x in c.get("/api/medidas/sugerir", params={"q": "HORNO"}).json()["sugerencias"])
+
+
+def test_se_cubica_a_mano_un_kit_con_las_medidas_de_cada_caja(c, tmp_path):
+    _medidas_kits_cocina(c, tmp_path)
+    r = c.post("/api/cubicaje-libre", json={"lineas": [{"sku": "240099561", "qty": 10}, {"sku": "240093663", "qty": 4}], "vista": "rampla"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["desconocidos"] == [] and d["faltantes"] == []
+    det = d["detalle_lineas"]
+    k = det["240099561"]
+    assert k["kit"] and [x["sku"] for x in k["componentes"]] == ["900276730", "900276746", "946522186"]
+    assert len({x["letra"] for x in k["componentes"]} | {x["letra"] for x in det["240093663"]["componentes"]}) == 5      # cada caja, su propia letra
+    assert all(x["color"] and x["medidas"] for x in k["componentes"])
+    # lo que se carga son las cajas de cada componente, no una caja «kit»
+    filas = {}
+    for f in d["filas"]:
+        filas[f["sku"]] = filas.get(f["sku"], 0) + f["unidades"]
+    assert filas == {"900276730": 10, "900276746": 10, "946522186": 10, "240089951": 4, "240089952": 4}
+    # un kit con un componente sin medidas avisa cuál falta
+    d2 = c.post("/api/cubicaje-libre", json={"lineas": [{"sku": "240099562", "qty": 2}], "vista": "rampla"}).json()
+    assert set(d2["desconocidos"]) == {"900276733", "900276748"} and d2["detalle_lineas"]["240099562"]["kit"]
+
+
+def test_se_cubica_a_mano_un_kit_en_vev(c, tmp_path):
+    _medidas_kits_cocina(c, tmp_path)
+    d = c.post("/api/cubicaje-vev", json={"lineas": [{"sku": "240099561", "qty": 6, "grupo": "100"}, {"sku": "900276730", "qty": 2, "grupo": "100"}],
+                                          "vista": "rampla"})
     assert d.status_code == 200, d.text
     d = d.json()
-    assert d["desconocidos"] == [] and d["faltantes"] == []
-    assert d["unidades"] == 40 and {p["tipo"] for p in d["pallets_detalle"]} == {"Kit"}
-    por_sku = {}
-    for f in d["filas04"]:
-        por_sku[f["sku"]] = por_sku.get(f["sku"], 0) + f["unidades"]
-    assert por_sku == {"1001": 20, "1002": 20}
-    # si a un componente le faltan medidas, se pide ese componente (no el kit)
-    c.post("/api/kits/importar", files={"file": ("k2.xlsx", _excel_kits(tmp_path, [
-        ["KITY", "Con faltante", "900081624", 1], ["KITY", "", "900999999", 1]], "k2.xlsx"))})
-    d2 = c.post("/api/cubicaje-libre", json={"lineas": [{"sku": "KITY", "qty": 5}], "modo": "SDA STOCK",
-                                             "caja_master": "SIN CAJA MASTER"}).json()
-    assert [f["sku"] for f in d2["faltantes"]] == ["900999999"] and d2["faltantes"][0]["unidades"] == 5
+    assert d["desconocidos"] == [] and d["detalle_lineas"]["240099561"]["kit"]
+    assert sum(f["unidades"] for f in d["filas"]) == 6 * 3 + 2
 
 
 def _productos_por_pallet_api(d):

@@ -11,6 +11,7 @@ Un kit no tiene una medida propia: se cubica con las medidas de cada componente.
 """
 from __future__ import annotations
 
+import itertools
 import re
 from dataclasses import dataclass
 
@@ -20,6 +21,7 @@ from .mda import Posicion
 from .sda import Bloque, Pallet, _cubicar_pallet, _items_de_pallet
 from .vb import clng
 
+LOTE_MINIMO = 6                  # kits por lote como mínimo: lotes muy chicos fragmentan el camión (probado: con 3 por lote el largo sube 25 %)
 MAX_KITS_POR_LOTE = 400          # tope de la búsqueda de cuántos kits caben juntos
 
 
@@ -242,10 +244,36 @@ def _mezclar_restos(pallets, placements, parciales, bloques, pal_L, pal_W, pal_H
 # ---------------------------------------------------------------------------
 # Piso (MDA y SDA a piso)
 # ---------------------------------------------------------------------------
-def _items_kit(ln: LineaKit, dims, kk: int) -> list[Item]:
-    return [Item(cod=c, desc=f"{d.desc or c} (kit {ln.kit.sku})", L=d.L, w=d.w, h=d.h, peso=d.peso,
-                 apilable=d.apilable, inclinable=False, rotable=False, qty=q * kk, fila=ln.fila, ped=ln.pedido)
-            for (c, q), d in zip(ln.kit.componentes, dims)]
+_lotes = itertools.count(1)
+
+
+def _kits_por_lote(ln: LineaKit, dims, alto: float) -> int:
+    """Cuántos kits forman un lote: lo que cabe apilado a lo alto del camión con la caja más alta del kit, y nunca menos de LOTE_MINIMO."""
+    k = None
+    for (c, q), d in zip(ln.kit.componentes, dims):
+        ki = int((alto + 1e-6) // (d.h * q)) if d.apilable and d.h > 0 else (1 if q <= 1 else 0)
+        k = ki if k is None else min(k, ki)
+    return max(k or 1, LOTE_MINIMO)
+
+
+def _items_kit(ln: LineaKit, dims, kk: int, alto: float = 0.0) -> list[Item]:
+    """Las cajas de `kk` kits, en LOTES: cada lote lleva una columna de cada componente (todas las cajas del kit pegadas) y los lotes
+    se cargan uno tras otro. Así un kit no queda repartido en bloques separados (todos los hornos, luego todas las encimeras...):
+    las cajas de cada kit quedan una al lado de la otra, cada una con sus propias medidas."""
+    por_lote = _kits_por_lote(ln, dims, alto) if alto > 0 else kk
+    out: list[Item] = []
+    restante = kk
+    while restante > 0:
+        n = min(por_lote, restante)
+        restante -= n
+        lote = next(_lotes)
+        vol = sum(d.L * d.w * d.h * q * n for (c, q), d in zip(ln.kit.componentes, dims))
+        peso = sum(d.peso * q * n for (c, q), d in zip(ln.kit.componentes, dims))
+        for (c, q), d in zip(ln.kit.componentes, dims):
+            out.append(Item(cod=c, desc=f"{d.desc or c} (kit {ln.kit.sku})", L=d.L, w=d.w, h=d.h, peso=d.peso,
+                            apilable=d.apilable, inclinable=False, rotable=False, qty=q * n, fila=ln.fila, ped=ln.pedido,
+                            lote=lote, vol_lote=vol, peso_lote=peso, bloque=f"kit {ln.kit.sku} #{ln.fila}"))
+    return out
 
 
 def preparar_piso(lineas: list[LineaKit], cache: dict[str, Dims], boxes: list, restric: Restric,
@@ -258,6 +286,7 @@ def preparar_piso(lineas: list[LineaKit], cache: dict[str, Dims], boxes: list, r
     avisos: list[str] = []
     sin_medidas: list[str] = []
     i_gr = len(boxes) - 1
+    alto = min((b.h for b in boxes), default=0.0)               # el lote de kits tiene que caber a lo alto en cualquier camión
     for ln in lineas:
         dims, faltan = _dims_de(ln, cache)
         if faltan:
@@ -266,7 +295,7 @@ def preparar_piso(lineas: list[LineaKit], cache: dict[str, Dims], boxes: list, r
             continue
 
         def cabe(kk, _ln=ln, _d=dims):
-            its = _items_kit(_ln, _d, kk)
+            its = _items_kit(_ln, _d, kk, alto)
             pack(its, boxes[i_gr], restric, [])
             return sum(i.qty for i in its) == 0
 
@@ -274,7 +303,7 @@ def preparar_piso(lineas: list[LineaKit], cache: dict[str, Dims], boxes: list, r
         restante = ln.qty
         if k >= 1 and ln.qty > k:                          # hay camiones completos de kits
             while restante >= k and restante > k:
-                its = _items_kit(ln, dims, k)
+                its = _items_kit(ln, dims, k, alto)
                 antes = len(placed)
                 pack(its, boxes[i_gr], restric, placed)
                 n_cont += 1
@@ -285,7 +314,7 @@ def preparar_piso(lineas: list[LineaKit], cache: dict[str, Dims], boxes: list, r
                 if sum(i.qty for i in its) > 0:            # no debería pasar: lo no puesto vuelve al cubicaje normal
                     sobran += [i for i in its if i.qty > 0]
         if restante > 0:
-            sobran += _items_kit(ln, dims, restante)
+            sobran += _items_kit(ln, dims, restante, alto)
     return n_cont, cont_box, sobran, avisos, sin_medidas
 
 
