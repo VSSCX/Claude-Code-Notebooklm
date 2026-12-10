@@ -421,10 +421,11 @@ function init(){
   setTimeout(function(){try{new THREE.GLTFLoader().parse(b64ToBuf(SCANIA_B64),'',function(gl){scaniaCab=gl.scene;scaniaCab.traverse(function(o){if(o.isMesh){o.castShadow=true;}});_truckCache.clear();buildScene(cur);},function(e){console.warn('cabina',e);});}catch(e){console.warn(e);}},50);
 }
 const _skuCache={};
-function skuMat(color,txt){
+function skuMat(color,txt,zona){
   txt=String(txt==null?'':txt).trim();
   if(MODO_BN){const gr=colorBN(color);color='rgb('+gr[0]+','+gr[1]+','+gr[2]+')';}
-  const ckey=color+'|'+txt+(MODO_BN?'|bn':'');
+  zona=String(zona||'');
+  const ckey=color+'|'+txt+'|'+zona+(MODO_BN?'|bn':'');
   if(_skuCache[ckey]) return _skuCache[ckey];              // 1 textura por producto+color (no por caja)
   const S=512, pad=22, maxW=S-2*pad, maxH=S-2*pad;         // mayor resolucion = mas nitido
   const cc=document.createElement('canvas');cc.width=cc.height=S;const g=cc.getContext('2d');
@@ -453,6 +454,11 @@ function skuMat(color,txt){
     lines.forEach((ln,idx)=>g.strokeText(ln,S/2,y0+idx*lh));
   }
   lines.forEach((ln,idx)=>g.fillText(ln,S/2,y0+idx*lh));
+  if(zona){                                                     // zona (Z1, Z4P...) en la esquina: con la letra sola no se sabria de que zona es
+    g.textAlign='left';g.textBaseline='top';g.font='800 86px Segoe UI,Arial';
+    g.lineJoin='round';g.strokeStyle='rgba(255,255,255,.95)';g.lineWidth=18;g.strokeText(zona,pad+8,pad+4);
+    g.fillStyle='rgba(0,0,0,.98)';g.fillText(zona,pad+8,pad+4);
+  }
   const t=new THREE.CanvasTexture(cc); t.anisotropy=8;
   t.encoding=THREE.sRGBEncoding;                                // sin esto el color salia lavado (pastel) y las cajas se perdian contra el fondo
   const mat=new THREE.MeshStandardMaterial({map:t,metalness:0,roughness:0.8});
@@ -507,7 +513,7 @@ function _geoAristas(cajas){
 function _cajasFusionadas(grp,lista){
   const porMat=new Map(),todas=[];
   for(const b of lista){
-    const mat=skuMat(boxColor(b),textoCaja(b));
+    const mat=skuMat(boxColor(b),textoCaja(b),b.zona);
     let a=porMat.get(mat);if(!a){a=[];porMat.set(mat,a);}
     const c={x:b.x+b.dx/2,y:b.z+b.dz/2,z:b.y+b.dy/2,sx:b.dx,sy:b.dz,sz:b.dy,src:b};
     a.push(c);todas.push(c);
@@ -727,7 +733,7 @@ function renderLegend(){
   const c=CAM[cur];if(!c)return;const box=document.getElementById('legend');
   avisarLeyenda();
   const cajas=c.cajas||[], items=c.items||[];
-  const infoCod={}; items.forEach(it=>infoCod[it.cod]={desc:it.desc,color:it.color,letra:it.letra});
+  const infoCod={}; items.forEach(it=>infoCod[it.cod]={desc:it.desc,color:it.color,letra:it.letra,zona:it.zona||''});
   let hayPal=false, hayPiso=false;
   cajas.forEach(b=>{ if(b.piso) hayPiso=true; else hayPal=true; });
   const mixto = hayPal && hayPiso;
@@ -748,7 +754,13 @@ function renderLegend(){
     } else {
       const agg={},ord=[];
       sub.forEach(b=>{if(!(b.cod in agg)){agg[b.cod]=0;ord.push(b.cod);}agg[b.cod]++;});
+      if(ord.some(k=>(infoCod[k]||{}).zona)){                     // VeV con zonas: la leyenda va zona por zona, cada una con sus letras desde la A
+        const rz={};items.forEach(it=>{if(it.zona&&!(it.zona in rz))rz[it.zona]=Object.keys(rz).length;});
+        ord.sort((a,b)=>(rz[(infoCod[a]||{}).zona]||0)-(rz[(infoCod[b]||{}).zona]||0));
+      }
+      let zPrev=null;
       ord.forEach(k=>{const inf=infoCod[k]||{};const ac=(filtroTipo==='cod'&&filtroVal===k)?' act':'';
+        if(inf.zona&&inf.zona!==zPrev){zPrev=inf.zona;out+='<div class="sech" style="border-left:6px solid '+(inf.color||'#888')+'">Zona '+esc(inf.zona)+'</div>';}
         out+='<div class="lg'+ac+'" data-ft="cod" data-fv="'+esc(k)+'"><div class="sw" style="background:'+(inf.color||'#888')+'">'+(inf.letra||'?')+'</div>'+
         '<div class="nm">'+(inf.desc||k)+'</div><div class="qt">'+agg[k]+'</div></div>';});
     }
@@ -860,7 +872,8 @@ async function exportPDF(soloActual){
     var i=idxs[k], c=CAM[i];
     busy.textContent='Generando PDF '+(k+1)+' de '+idxs.length+'...';
     await pdfPausa(60);
-    BN_NIVEL.clear();(c.items||[]).forEach(function(it,k){BN_NIVEL.set(it.color,BN_PALETA[k%BN_PALETA.length]);});   // el mismo color en la tabla y en las cajas
+    BN_NIVEL.clear();var conZonas=(c.items||[]).some(function(it){return it.zona;}), seqBN=conZonas?[0,5,1,2,3,4]:[0,1,2,3,4,5];   // con zonas, los grises de zonas vecinas quedan lo mas separados posible (claro, oscuro, claro-medio...)
+    (c.items||[]).forEach(function(it){if(!BN_NIVEL.has(it.color))BN_NIVEL.set(it.color,BN_PALETA[seqBN[BN_NIVEL.size%seqBN.length]]);});   // el mismo color en la tabla y en las cajas
     buildScene(i);
     var doc=new jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
     var lay=pdfDisposicion(c,VISTAS);
@@ -967,8 +980,9 @@ function pdfTabla(doc,c,lay){
       doc.setTextColor(tin[0],tin[1],tin[2]);
       doc.setFont('helvetica','bold');doc.setFontSize(8.6);doc.text(String(it.letra||''),x+4.2,ym+1.2,{align:'center'});
       // SKU en gris y descripcion, en la misma celda
-      var fs=lay.dos?8:9.2, cod=String(it.cod||''), nm=String(it.desc||it.cod||'').replace(new RegExp('^'+cod.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*'),'')||cod;
+      var fs=lay.dos?8:9.2, cod=String(it.cod||'').split('@')[0], nm=String(it.desc||it.cod||'').replace(new RegExp('^'+cod.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*'),'')||cod;
       var xd=x+9.5, maxW=cx.uni-(lay.dos?12:18)-xd;
+      if(it.zona){doc.setFont('helvetica','bold');doc.setFontSize(fs);doc.setTextColor(0,0,0);doc.text(String(it.zona),xd,ym+1.05);var zw=doc.getTextWidth(String(it.zona))+2.2;xd+=zw;maxW-=zw;}   // la zona, en negrita antes del SKU
       doc.setFont('helvetica','normal');doc.setFontSize(fs);doc.setTextColor(70,76,88);doc.text(cod,xd,ym+1.05);
       var xn=xd+doc.getTextWidth(cod)+2.2;
       doc.setTextColor(0,0,0);

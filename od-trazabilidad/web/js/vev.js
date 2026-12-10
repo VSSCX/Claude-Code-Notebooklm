@@ -4,11 +4,18 @@
    Tiene su propia carga, aparte del cubicador libre. Parte de la interfaz de Trazabilidad Order Desk. */
 
 UI.vev = {grupos: [], sel: 0, vista: 'rampla', doc: null, cargado: false, cargando: false, calculando: false, error: '', cam: 0, sucio: false,
-          pegar: false, texto: '', q: '', qty: '1', lectura: null};
+          pegar: false, texto: '', q: '', qty: '1', zona: '', ordenZonas: '', lectura: null};
 let _vevTimer = 0, _vevGen = 0;
 
 /* Todas las líneas de todos los grupos, cada una con su grupo (lo que se manda a cubicar) */
-const vevLineas = () => UI.vev.grupos.flatMap(g => g.lineas.map(l => ({sku: l.sku, qty: l.qty, grupo: g.nombre})));
+const vevLineas = () => UI.vev.grupos.flatMap(g => g.lineas.map(l => ({sku: l.sku, qty: l.qty, grupo: g.nombre, ...(l.zona ? {zona: l.zona} : {})})));
+/* Zonas (Z1, Z2, Z3, Z4, Z4P): «z1», «Z 1», «1» y «4p» se escriben igual que las trae el cliente */
+const vevNormZona = v => { let t = String(v == null ? '' : v).replace(/\s+/g, '').toUpperCase(); if (/^\d+[A-Z]?$/.test(t)) t = 'Z' + t; return t; };
+/* La clave de una línea: el mismo SKU en dos zonas son dos líneas, y así se llama en el detalle que devuelve el servidor */
+const vevClave = l => l.zona ? `${l.sku}@${l.zona}` : l.sku;
+const vevZonasUsadas = () => [...new Set(UI.vev.grupos.flatMap(g => g.lineas.map(l => l.zona).filter(Boolean)))];
+const vevOrdenZonas = () => String(UI.vev.ordenZonas || '').split(/[\s,;]+/).map(vevNormZona).filter(Boolean);
+const COLOR_ZONA = {Z1: '#F2C94C', Z2: '#56A3D9', Z3: '#E8534E', Z4: '#27AE60', Z4P: '#9B59B6'};
 const vevUnidades = () => vevLineas().reduce((a, l) => a + (+l.qty || 0), 0);
 const vevGrupoSel = () => { const v = UI.vev; return v.grupos[v.sel] || null; };
 /* Un grupo nuevo: el nombre no se repite (el cálculo identifica a cada grupo por su nombre) */
@@ -36,7 +43,7 @@ function vevAgrupar(lineas, nombrePorDefecto){
   for (const l of lineas){
     const n = String(l.grupo || '').trim() || nombrePorDefecto;
     if (!por.has(n)){ por.set(n, []); orden.push(n); }
-    por.get(n).push({sku: String(l.sku), qty: +l.qty || 0});
+    por.get(n).push({sku: String(l.sku), qty: +l.qty || 0, ...(l.zona ? {zona: vevNormZona(l.zona)} : {})});
   }
   return orden.map(n => ({nombre: n, lineas: por.get(n)}));
 }
@@ -50,6 +57,7 @@ async function vevCargar(){
     v.doc = d.camiones && d.camiones.length ? d : null;
     v.grupos = vevAgrupar(d.lineas || [], 'Grupo 1'); v.sel = 0;
     v.vista = d.vista === 'camion50' ? 'camion50' : 'rampla';
+    v.ordenZonas = (d.orden_zonas || []).join(', ');
   } catch(e){ v.error = e.message; }
   v.cargado = true; v.cargando = false; render();
 }
@@ -67,7 +75,7 @@ async function vevCalcular(){
   const v = UI.vev, gen = ++_vevGen;
   v.calculando = true; render();
   try {
-    const d = await api('POST', '/cubicaje-vev', {lineas: vevLineas().filter(l => l.qty > 0), vista: v.vista});
+    const d = await api('POST', '/cubicaje-vev', {lineas: vevLineas().filter(l => l.qty > 0), vista: v.vista, orden_zonas: vevOrdenZonas()});
     if (gen === _vevGen){ v.doc = d; v.error = ''; v.sucio = false; v.cam = 0; }
   } catch(e){ if (gen === _vevGen) v.error = e.message; }
   if (gen === _vevGen) v.calculando = false;
@@ -84,7 +92,7 @@ async function vevImportar(archivos){
       const r = await fetch('/api/cubicaje-vev/leer', {method: 'POST', body: fd, headers: cab()});
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'No se pudo leer el archivo.');
-      v.grupos.push({nombre: vevNombreLibre(vevNombreDe(vevNumeroDeArchivo(archivo.name))), lineas: (d.lineas || []).map(l => ({sku: String(l.sku), qty: +l.qty || 0}))});
+      v.grupos.push({nombre: vevNombreLibre(vevNombreDe(vevNumeroDeArchivo(archivo.name))), lineas: (d.lineas || []).map(l => ({sku: String(l.sku), qty: +l.qty || 0, ...(l.zona ? {zona: vevNormZona(l.zona)} : {})}))});
       v.sel = v.grupos.length - 1; v.lectura = d.lectura || null; nuevos++;
     } catch(e){
       const m = e.message === 'Failed to fetch' ? 'Sin conexión con el servidor. Revisa que run.bat siga abierto.' : e.message;
@@ -109,10 +117,12 @@ function vevPegar(texto){
     if (!p.length) continue;
     const q = p.length > 1 ? parseFloat(String(p[1]).replace(',', '.')) : 1;
     if (!/^[A-Za-z0-9._-]+$/.test(p[0]) || (p.length > 1 && !(q >= 0))) continue;          // encabezados u otras líneas no son productos
-    nuevas.set(p[0], (nuevas.get(p[0]) || 0) + (p.length > 1 ? q : 1));
+    const zona = p.length > 2 ? vevNormZona(p[2]) : '', k = zona ? `${p[0]}@${zona}` : p[0];      // tercera columna opcional: la zona
+    const ya = nuevas.get(k) || {sku: p[0], qty: 0, zona};
+    ya.qty += p.length > 1 ? q : 1; nuevas.set(k, ya);
   }
-  if (!nuevas.size) return toast('No encontré productos en lo pegado. Cada línea lleva el SKU y las unidades.');
-  v.grupos.push({nombre: vevNombreLibre(SIN_NUMERO), lineas: [...nuevas].map(([sku, qty]) => ({sku, qty}))});
+  if (!nuevas.size) return toast('No encontré productos en lo pegado. Cada línea lleva el SKU, las unidades y, si hay, la zona.');
+  v.grupos.push({nombre: vevNombreLibre(SIN_NUMERO), lineas: [...nuevas.values()].map(l => ({sku: l.sku, qty: l.qty, ...(l.zona ? {zona: l.zona} : {})}))});
   v.sel = v.grupos.length - 1; v.pegar = false; v.texto = '';
   toast(`Grupo agregado con ${fmt(v.grupos[v.sel].lineas.length)} productos: escribe su número en «N.º de grupo».`);
   vevPedirCalculo(); vevEnfocarNumero(v.sel);
@@ -130,8 +140,8 @@ async function vevAgregar(){
   } catch(e){ return toast(e.message); }
   if (!v.grupos.length){ v.grupos.push({nombre: SIN_NUMERO, lineas: []}); v.sel = 0; }
   const g = vevGrupoSel() || v.grupos[(v.sel = 0)];
-  const qty = Math.max(parseFloat(String(v.qty).replace(',', '.')) || 1, 1), f = g.lineas.find(l => l.sku === sku);
-  if (f) f.qty += qty; else g.lineas.push({sku, qty});
+  const qty = Math.max(parseFloat(String(v.qty).replace(',', '.')) || 1, 1), zona = vevNormZona(v.zona), f = g.lineas.find(l => l.sku === sku && (l.zona || '') === zona);
+  if (f) f.qty += qty; else g.lineas.push({sku, qty, ...(zona ? {zona} : {})});
   v.q = ''; v.qty = '1';
   vevPedirCalculo(); setTimeout(() => { const i = document.querySelector('[data-vev-q]'); if (i) i.focus(); }, 0);
 }
@@ -144,6 +154,13 @@ function vevEstadoGrupo(nombre){
   if (no) return `<span class="tag err" title="Un grupo no se parte entre camiones: necesita ${no.camiones_necesarios}">No cabe en un camión</span>`;
   const cams = [...new Set((d.grupos_carga || []).filter(g => g.grupo === nombre).map(g => g.camion))];
   return cams.length ? `<span class="tag">Camión ${cams.join(' y ')}</span>` : '';
+}
+
+/* Las zonas de un grupo, cada una con su color y sus unidades */
+function vevResumenZonas(g){
+  const por = new Map();
+  for (const l of g.lineas) if (l.zona) por.set(l.zona, (por.get(l.zona) || 0) + (+l.qty || 0));
+  return [...por].map(([z, u]) => `<span class="zona-tag" style="--zc:${esc(COLOR_ZONA[z] || '#7F8C8D')}" title="Zona ${esc(z)}: ${fmt(u)} unidades">${esc(z)} <b class="num">${fmt(u)}</b></span>`).join('');
 }
 
 function vistaVev(){
@@ -162,7 +179,9 @@ function vistaVev(){
           <button type="button" class="btn quiet sm" data-vev="pegar-abrir" aria-pressed="${v.pegar}">Pegar</button>
           <button type="button" class="btn quiet sm" data-vev="vaciar" ${vacia ? 'disabled' : ''}>Vaciar</button></div>
         <div class="panel-b">
-          ${v.pegar ? `<div class="vev-pegar"><textarea data-vev-texto rows="6" placeholder="SKU\tUnidades&#10;240099562\t1&#10;900277020\t2" aria-label="Pega aquí SKU y unidades desde Excel">${esc(v.texto)}</textarea>
+          ${vevZonasUsadas().length ? `<label class="vev-ordenz"><span>Orden de carga de las zonas <small class="muted">(la primera va al fondo, junto a la cabina)</small></span>
+            <input data-vev-ordenz value="${esc(v.ordenZonas)}" placeholder="${esc(vevZonasUsadas().sort().join(', '))}" aria-label="Orden de carga de las zonas, separadas por coma"></label>` : ''}
+          ${v.pegar ? `<div class="vev-pegar"><textarea data-vev-texto rows="6" placeholder="SKU\tUnidades\tZona (opcional)&#10;240099562\t1\tZ1&#10;900277020\t2\tZ2" aria-label="Pega aquí SKU, unidades y, si hay, la zona desde Excel">${esc(v.texto)}</textarea>
             <div class="row"><button type="button" class="btn primary sm" data-vev="pegar-aplicar">Agregar como grupo</button><button type="button" class="btn quiet sm" data-vev="pegar-abrir">Cancelar</button>
             <span class="small muted">Se suma como un grupo nuevo. Una línea por producto: SKU y unidades.</span></div></div>` : ''}
           ${vacia ? `<div class="empty"><h3>Todavía no hay grupos</h3><p>Sube una o varias plantillas de Excel (cada una es un grupo), pega una lista desde Excel o agrega productos a mano.</p></div>`
@@ -173,14 +192,15 @@ function vistaVev(){
                   <label class="vev-g-num${vevSinNumero(g.nombre) ? ' falta' : ''}"><span>Grupo n.º</span>
                     <input class="vev-g-nombre" value="${esc(vevNumero(g.nombre))}" data-vev-gnombre="${gi}" placeholder="escribe el número" aria-label="Número del grupo" maxlength="40" inputmode="text"></label>
                   <button type="button" class="btn quiet sm icon" data-vev-gquitar="${gi}" aria-label="Quitar el grupo ${esc(g.nombre)}" title="Quitar este grupo">${ICON.x}</button>
-                  <div class="vev-g-meta"><span class="small muted num">${fmt(g.lineas.length)} prod. · ${fmt(un)} un.</span>${vevSinNumero(g.nombre) ? '<span class="tag warn">Falta el número de grupo</span>' : ''}${vevEstadoGrupo(g.nombre)}</div></div>
+                  <div class="vev-g-meta"><span class="small muted num">${fmt(g.lineas.length)} prod. · ${fmt(un)} un.</span>${vevResumenZonas(g)}${vevSinNumero(g.nombre) ? '<span class="tag warn">Falta el número de grupo</span>' : ''}${vevEstadoGrupo(g.nombre)}</div></div>
                 ${abierto ? `<div class="vev-g-b">
                   <div class="vev-agregar"><input type="search" data-vev-q value="${esc(v.q)}" placeholder="Agregar producto: SKU o descripción" autocomplete="off" aria-label="Agregar producto">
-                    <input type="number" min="1" data-vev-qty value="${esc(v.qty)}" aria-label="Unidades"><button type="button" class="btn sm" data-vev="agregar">${ICON.plus}</button></div>
-                  ${g.lineas.length ? `<ul class="vev-lista">${g.lineas.map((l, i) => `<li class="${desc.has(l.sku) ? 'sin' : ''}" data-k="vl-${gi}-${esc(l.sku)}"><span class="code">${esc(l.sku)}</span>
-                    <span class="nom" title="${esc((det[l.sku] || {}).descripcion || '')}">${desc.has(l.sku) ? '<span class="tag warn">sin medidas</span>' : det[l.sku] ? `${det[l.sku].kit ? '<span class="tag info" title="Kit: sus cajas van juntas">kit</span> ' : ''}${esc(String(det[l.sku].descripcion || '').replace(l.sku, '').trim())}` : d && d.camiones ? '<span class="tag">kit</span>' : ''}</span>
+                    <input type="number" min="1" data-vev-qty value="${esc(v.qty)}" aria-label="Unidades"><input class="vev-zona-in" data-vev-zona value="${esc(v.zona)}" placeholder="Zona" list="vev-zonas" maxlength="6" aria-label="Zona (opcional): Z1, Z2, Z3, Z4, Z4P">
+                    <datalist id="vev-zonas">${['Z1', 'Z2', 'Z3', 'Z4', 'Z4P'].map(z => `<option value="${z}">`).join('')}</datalist><button type="button" class="btn sm" data-vev="agregar">${ICON.plus}</button></div>
+                  ${g.lineas.length ? `<ul class="vev-lista">${g.lineas.map((l, i) => { const dl = det[vevClave(l)] || {}; return `<li class="${desc.has(l.sku) ? 'sin' : ''}" data-k="vl-${gi}-${esc(vevClave(l))}"><span class="code">${esc(l.sku)}${l.zona ? ` <span class="zona-tag" style="--zc:${esc(dl.color || COLOR_ZONA[l.zona] || '#7F8C8D')}" title="Zona ${esc(l.zona)}">${esc(l.zona)}</span>` : ''}</span>
+                    <span class="nom" title="${esc(dl.descripcion || '')}">${desc.has(l.sku) ? '<span class="tag warn">sin medidas</span>' : dl.descripcion ? `${dl.kit ? '<span class="tag info" title="Kit: sus cajas van juntas">kit</span> ' : ''}${esc(String(dl.descripcion || '').replace(l.sku, '').trim())}` : d && d.camiones ? '<span class="tag">kit</span>' : ''}</span>
                     <input class="qty" type="number" min="0" value="${l.qty}" data-vev-cant="${i}" aria-label="Unidades de ${esc(l.sku)}">
-                    <button type="button" class="btn quiet sm icon" data-vev-quitar="${i}" aria-label="Quitar ${esc(l.sku)}" title="Quitar">${ICON.x}</button></li>`).join('')}</ul>`
+                    <button type="button" class="btn quiet sm icon" data-vev-quitar="${i}" aria-label="Quitar ${esc(l.sku)}" title="Quitar">${ICON.x}</button></li>`; }).join('')}</ul>`
                     : `<p class="small muted">Este grupo está vacío: agrega productos o quítalo.</p>`}</div>` : ''}
               </section>`; }).join('')}</div>`}
         </div>
@@ -256,11 +276,11 @@ function vevOrden(d){
   const camiones = d.camiones || [], por = new Map();
   for (const f of filas) (por.get(f.camion) || por.set(f.camion, []).get(f.camion)).push(f);
   return `<section class="vev-orden" aria-label="Orden de carga">
-    <div class="carga-det-h"><h3>Orden de carga</h3><span class="small muted">Se carga en este orden: la A va al fondo (junto a la cabina) y la última letra queda junto a la puerta. Cada producto va junto; puede quedar al lado o encima de los que ya están, nunca debajo.</span></div>
+    <div class="carga-det-h"><h3>Orden de carga</h3><span class="small muted">${filas.some(f => f.zona) ? 'Se carga zona por zona, cada una con su color; en cada zona las letras empiezan en la A, así que lo que dice a qué zona pertenece una caja es su color (y la zona escrita en ella). La zona que sigue aprovecha los huecos de la anterior, nunca va debajo de lo ya cargado.' : 'Se carga en este orden: la A va al fondo (junto a la cabina) y la última letra queda junto a la puerta. Cada producto va junto; puede quedar al lado o encima de los que ya están, nunca debajo.'}</span></div>
     ${[...por].map(([cam, fs]) => { const c = camiones.find(x => x.numero === cam) || {};
-      const varios = new Set(fs.map(f => f.grupo)).size > 1;
+      const varios = new Set(fs.map(f => f.grupo)).size > 1, zonas = fs.some(f => f.zona);
       return `<div class="tabla-larga"><h4 class="vev-cam">${esc(c.tipo || 'Camión')} · n.º ${cam}</h4><div class="scroll"><table class="tbl vev-tbl"><thead><tr><th>Carga</th><th>SKU</th><th>Producto</th><th class="n">Unidades</th><th>Posición</th></tr></thead><tbody>
-      ${fs.map((f, i) => `${varios && (i === 0 || fs[i - 1].grupo !== f.grupo) ? `<tr class="vev-gr"><th colspan="5">${esc(f.grupo)}</th></tr>` : ''}<tr><td><i class="sw" style="background:${esc(f.color || '#888')};color:${typeof tintaSobre === 'function' ? tintaSobre(f.color || '#888888') : '#000'}">${esc(f.letra)}</i> <span class="num small muted">${f.orden}.º</span></td>
+      ${fs.map((f, i) => `${varios && (i === 0 || fs[i - 1].grupo !== f.grupo) ? `<tr class="vev-gr"><th colspan="5">${esc(f.grupo)}</th></tr>` : ''}${zonas && (i === 0 || fs[i - 1].zona !== f.zona || fs[i - 1].grupo !== f.grupo) ? `<tr class="vev-gr vev-zr"><th colspan="5"><i class="zona-pt" style="background:${esc(f.color || '#888')}"></i>${f.zona ? `Zona ${esc(f.zona)}` : 'Sin zona'}</th></tr>` : ''}<tr><td><i class="sw" style="background:${esc(f.color || '#888')};color:${typeof tintaSobre === 'function' ? tintaSobre(f.color || '#888888') : '#000'}">${esc(f.letra)}</i> <span class="num small muted">${f.orden}.º</span></td>
         <td class="code">${esc(f.sku)}</td><td>${esc(String(f.descripcion || '').replace(f.sku, '').trim())}</td><td class="n num">${fmt(f.unidades)}</td>
         <td class="num">${vevMetros(f.desde)} a ${vevMetros(f.hasta)} m del fondo</td></tr>`).join('')}</tbody></table></div></div>`; }).join('')}
   </section>`;
@@ -310,17 +330,19 @@ document.addEventListener('input', ev => {
     l.qty = Math.max(0, parseFloat(i.value) || 0); clearTimeout(_vevTimer); _vevTimer = setTimeout(() => vevPedirCalculo(), 500);
   }
   else if (i.dataset.vevQ !== undefined) UI.vev.q = i.value;
+  else if (i.dataset.vevZona !== undefined) UI.vev.zona = i.value;
   else if (i.dataset.vevQty !== undefined) UI.vev.qty = i.value;
   else if (i.dataset.vevTexto !== undefined) UI.vev.texto = i.value;
 });
 document.addEventListener('keydown', ev => {
   const i = ev.target; if (UI.view !== 'vev' || !i.dataset || ev.key !== 'Enter') return;
-  if (i.dataset.vevQ !== undefined || i.dataset.vevQty !== undefined){ ev.preventDefault(); vevAgregar(); }
+  if (i.dataset.vevQ !== undefined || i.dataset.vevQty !== undefined || i.dataset.vevZona !== undefined){ ev.preventDefault(); vevAgregar(); }
   else if (i.dataset.vevCant !== undefined){ ev.preventDefault(); const q = document.querySelector('[data-vev-q]'); if (q) q.focus(); }
 });
 document.addEventListener('change', ev => {
   const i = ev.target; if (UI.view !== 'vev' || !i.dataset) return;
   if (i.dataset.vevArchivo !== undefined){ vevImportar(i.files); i.value = ''; }
+  else if (i.dataset.vevOrdenz !== undefined){ UI.vev.ordenZonas = i.value; vevPedirCalculo(true); }
   else if (i.dataset.vevGnombre !== undefined){
     const gi = +i.dataset.vevGnombre, g = UI.vev.grupos[gi]; if (!g) return;
     const pedido = vevNombreDe(i.value), n = vevNombreLibre(pedido, gi);

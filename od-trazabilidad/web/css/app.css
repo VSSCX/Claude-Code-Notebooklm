@@ -1509,3 +1509,12 @@ tr.etq-dif td{background:var(--warn-soft)}
 .vev-asig li:first-child{border-top:0}
 .vev-tbl tr.vev-gr th{background:var(--paper-2);text-align:left;font-size:var(--t-sm);padding:6px 10px;border-top:2px solid var(--hair)}
 @media (prefers-reduced-motion:reduce){.vev-g-abrir svg{transition:none}}
+
+/* VeV con zonas */
+.zona-tag{display:inline-flex;align-items:center;gap:4px;padding:0 6px;border-radius:var(--r);font-size:11px;font-weight:700;line-height:17px;background:var(--paper-3);color:var(--ink);box-shadow:inset 3px 0 0 var(--zc,#888)}
+.zona-tag b{font-weight:650;color:var(--ink-2)}
+.zona-pt{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;box-shadow:0 0 0 1px rgba(0,0,0,.35)}
+.vev-zr th{font-weight:700}
+.vev-zona-in{width:58px;text-transform:uppercase}
+.vev-ordenz{display:flex;flex-direction:column;gap:4px;margin:0 0 10px;font-size:var(--t-xs);font-weight:600;color:var(--ink-2)}
+.vev-ordenz input{font-weight:500}
