@@ -1231,3 +1231,24 @@ def test_vev_zonas_nunca_queda_peor_que_cargar_zona_tras_zona():
     elegido = (len(res.camiones), sum(max(p.x + p.oL for p in res.placed if p.container == c) for c in range(1, len(res.camiones) + 1)))
     assert not res.sin_ubicar
     assert elegido[0] <= rigido[0] and (elegido[0] < rigido[0] or elegido[1] <= rigido[1] + 15)
+
+
+def test_el_visor_recibe_las_restricciones_de_cada_producto_para_avisar_al_girar_o_acostar():
+    import json
+
+    from app.cubicaje.datos import Dims
+    from app.cubicaje.visor import construir_json, restricciones_visor
+    cache = {"a": Dims(L=60, w=60, h=60, apilable=True, inclinable=False, rotable=True, piezas=1, desc="", max_camion=0, max_pallet=0, peso=20.0),
+             "b": Dims(L=40, w=50, h=30, apilable=False, inclinable=True, rotable=False, piezas=1, desc="", max_camion=0, max_pallet=0, peso=20.0)}
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import Posicion, cubicaje_mda
+    res = cubicaje_mda([Posicion(sku="a", desc="a", carga=3, pedido="G", fila=1), Posicion(sku="b", desc="b", carga=2, pedido="G", fila=2)], ["G"], cache,
+                       [Box(tipo="Rampla", L=1540, w=245, h=235)], vev=True)
+    rs = restricciones_visor(res.placed, cache)
+    assert rs == {"a": (True, False, True), "b": (False, True, False)}
+    items = {i["cod"]: i for i in json.loads(construir_json(res.placed, res.camiones, secuencia=True, restricciones=rs))["camiones"][0]["items"]}
+    assert (items["a"]["rot"], items["a"]["inc"], items["a"]["apil"]) == (True, False, True)
+    assert (items["b"]["rot"], items["b"]["inc"], items["b"]["apil"]) == (False, True, False)
+    # sin restricciones (cubicajes antiguos) el visor no avisa de nada
+    sin = json.loads(construir_json(res.placed, res.camiones, secuencia=True))["camiones"][0]["items"]
+    assert all("rot" not in i for i in sin)

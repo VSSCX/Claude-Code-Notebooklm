@@ -2546,3 +2546,23 @@ def test_vev_con_zonas_cada_zona_con_su_color_y_sus_letras_desde_la_a(c, tmp_pat
     for f in r2["orden_carga"]:
         desde[f["zona"]] = min(desde.get(f["zona"], 1e9), f["desde"])
     assert desde["Z3"] == 0 and desde["Z1"] > 0
+
+
+def test_la_plantilla_del_vev_trae_codigo_sap_cantidad_y_zona_y_se_puede_volver_a_subir(c, tmp_path):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+    skus = _medidas_vev(c, tmp_path)
+    r = c.get("/api/cubicaje-vev/plantilla")
+    assert r.status_code == 200 and r.content[:2] == b"PK"
+    ws = load_workbook(BytesIO(r.content))["Carga"]
+    assert [x.value for x in ws[1]] == ["Código SAP", "Cantidad", "Zona"]
+    assert {ws.cell(row=i, column=3).value for i in range(2, ws.max_row + 1)} <= {"Z1", "Z2", "Z3"}
+    # la plantilla se puede subir tal cual: lee las tres columnas
+    d = c.post("/api/cubicaje-vev/leer", files={"file": ("p.xlsx", r.content)}).json()
+    assert d["lectura"]["columnas"] == {"sku": "Código SAP", "unidades": "Cantidad", "zona": "Zona"}
+    assert all(x.get("zona") in ("Z1", "Z2", "Z3") for x in d["lineas"])
+    # y con el código y la zona que escribe la persona (Z1... ZN)
+    mio = _excel_zonas(tmp_path, [[skus[0], 3, "Z1"], [skus[1], 2, "Z12"]], ("Código SAP", "Cantidad", "Zona"))
+    d2 = c.post("/api/cubicaje-vev/leer", files={"file": ("mio.xlsx", mio)}).json()
+    assert {(x["sku"], x["zona"]) for x in d2["lineas"]} == {(skus[0], "Z1"), (skus[1], "Z12")}

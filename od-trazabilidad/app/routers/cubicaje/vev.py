@@ -51,6 +51,76 @@ def leer_vev(file: UploadFile = File(...), s: Session = Depends(get_session)):
             "lectura": {"hoja": lec.hoja, "leidas": lec.leidas, "columnas": lec.columnas, "errores": lec.errores[:10], "notas": lec.notas}}
 
 
+PLANTILLA_VEV_COLS = ["Código SAP", "Cantidad", "Zona"]
+
+
+@router.get("/cubicaje-vev/plantilla")
+def plantilla_vev(s: Session = Depends(get_session)):
+    """Excel del VeV: Código SAP, Cantidad y Zona (Z1, Z2, ... ZN). Cada archivo que se sube es un grupo."""
+    from io import BytesIO
+
+    from fastapi.responses import StreamingResponse
+    from openpyxl import Workbook
+    from openpyxl.comments import Comment
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    from ...integrations import medidas as med_mod
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Carga"
+    ws.append(PLANTILLA_VEV_COLS)
+    ejemplos = [f[0] for f in med_mod.filas_para_cubicaje(s)[:6]]
+    ejemplos += [x for x in ("900081624", "900276671", "900276672", "900277020") if x not in ejemplos][:max(0, 4 - len(ejemplos))]
+    zonas_ejemplo = ["Z1", "Z1", "Z2", "Z2", "Z3", "Z3"]            # el ejemplo ya muestra cómo se reparten las zonas
+    for i, sku in enumerate(ejemplos):
+        ws.append([sku, 5, zonas_ejemplo[i % len(zonas_ejemplo)]])
+    for celda in ws[1]:
+        celda.font = Font(bold=True, color="FFFFFF")
+        celda.fill = PatternFill("solid", fgColor="1A2B4A")
+        celda.alignment = Alignment(horizontal="center", vertical="center")
+    ws["C1"].comment = Comment("Zona geográfica de la línea: Z1, Z2, Z3 ... ZN (también Z4P).\nLa carga va zona por zona: la primera al fondo "
+                               "y cada zona nueva aprovecha los huecos de la anterior.\nSi la dejas vacía en todas las filas, no se trabaja por zonas.", "Order Desk")
+    for col, ancho in zip("ABC", (18, 12, 12)):
+        ws.column_dimensions[col].width = ancho
+    for fila in ws.iter_rows(min_row=2, max_row=ws.max_row):
+        for celda in fila:
+            celda.border = Border(bottom=Side(style="thin", color="CBD1D7"))
+        fila[2].alignment = Alignment(horizontal="center")
+    val_z = DataValidation(type="custom", formula1='AND(LEFT(UPPER(C2),1)="Z",ISNUMBER(VALUE(MID(C2,2,1))))', allow_blank=True,
+                           errorStyle="warning", errorTitle="Zona", error="La zona se escribe Z1, Z2, Z3 ... ZN (también Z4P).", showErrorMessage=True)
+    val_u = DataValidation(type="decimal", operator="greaterThanOrEqual", formula1="0", allow_blank=True,
+                           errorTitle="Cantidad", error="Escribe un número de unidades (0 o más).", showErrorMessage=True)
+    ws.add_data_validation(val_z)
+    ws.add_data_validation(val_u)
+    val_z.add("C2:C2000")
+    val_u.add("B2:B2000")
+    ws.freeze_panes = "A2"
+
+    ayuda = wb.create_sheet("Cómo se usa")
+    for linea in [
+        ["Plantilla del cubicador VeV"],
+        [""],
+        ["1. Un producto por fila en la hoja «Carga»: Código SAP, Cantidad y Zona."],
+        ["2. Cada archivo que subes es un grupo (un camión): va completo y no se mezcla con otro grupo."],
+        ["3. Zona: Z1, Z2, Z3 ... ZN (también Z4P). La entrega el cliente. También se acepta solo el número (1, 2, 3)."],
+        ["4. La carga va zona por zona: la primera va al fondo del camión y cada zona nueva aprovecha los huecos de la anterior."],
+        ["   El orden de las zonas se cambia en la plataforma («Orden de carga de las zonas»)."],
+        ["5. Cada zona sale con su propio color y sus letras desde la A; el color es lo que distingue una zona de otra, incluso impreso en blanco y negro."],
+        ["6. Un mismo producto puede ir en dos zonas: una fila por zona."],
+        ["7. Los productos tienen que estar en la Base de Medidas. Los que no estén se avisan y no se cubican."],
+    ]:
+        ayuda.append(linea)
+    ayuda.column_dimensions["A"].width = 120
+    ayuda["A1"].font = Font(bold=True, size=13)
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="plantilla_vev.xlsx"'})
+
+
 @router.get("/cubicaje-vev/excel")
 def excel_vev(s: Session = Depends(get_session)):
     """Resumen de la carga VeV en Excel (por camión y detalle)."""

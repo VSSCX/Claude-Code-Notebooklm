@@ -125,16 +125,32 @@ def _medidas(placed: list[Placement]):
     return med
 
 
+def restricciones_visor(placed: list[Placement], cache: dict) -> dict:
+    """{código: (rotable, inclinable, apilable)} de lo que va en el camión, según la Base de Medidas. El visor no impide girar, acostar ni apilar:
+    solo avisa cuando un ajuste a mano no cumple la restricción del producto."""
+    from .datos import get_dims_for
+    from .mda import sku_de_cod
+    out: dict = {}
+    for p in placed:
+        if p.cod in out:
+            continue
+        d = get_dims_for(cache, sku_de_cod(p.cod))
+        if d is not None:
+            out[p.cod] = (bool(d.rotable), bool(d.inclinable), bool(d.apilable))
+    return out
+
+
 def construir_json(placed: list[Placement], camiones, es_sda: bool = False,
                    pallets: list[dict] | None = None, tarima: float = 14.5,
-                   cliente: str = "", modo: str = "", por_caja: dict | None = None, secuencia: bool = False) -> str:
+                   cliente: str = "", modo: str = "", por_caja: dict | None = None, secuencia: bool = False,
+                   restricciones: dict | None = None) -> str:
     """ConstruirJson: mismo formato que consume Plantilla_Visor.html."""
     med = _medidas(placed)
     letras, colores = _letras_colores(placed, secuencia)
     pedido = "VeV" if secuencia else (_js(placed[0].ped) if placed else "")       # en VeV el «pedido» de cada caja es su grupo
     partes = []
     for c, cam in enumerate(camiones, start=1):
-        partes.append(_camion_json(c, cam, placed, med, letras, colores, pallets or [], tarima, por_caja or {}, secuencia))
+        partes.append(_camion_json(c, cam, placed, med, letras, colores, pallets or [], tarima, por_caja or {}, secuencia, restricciones or {}))
     zonas = [z for z in dict.fromkeys(z for c in range(1, len(camiones) + 1) for z in zonas_del_camion(placed, c)) if z]
     return ('{"titulo":"Order Desk - Cubicaje B2B","esSda":' + ("true" if es_sda else "false") + (',"vev":true' if secuencia else "") +
             (',"zonas":[' + ",".join('"' + _js(z) + '"' for z in zonas) + "]" if zonas else "") +
@@ -142,7 +158,7 @@ def construir_json(placed: list[Placement], camiones, es_sda: bool = False,
             '","camiones":[' + ",".join(partes) + "]}")
 
 
-def _camion_json(c: int, cam, placed, med, letras, colores, pallets=(), tarima=14.5, por_caja=None, secuencia=False) -> str:
+def _camion_json(c: int, cam, placed, med, letras, colores, pallets=(), tarima=14.5, por_caja=None, secuencia=False, restricciones=None) -> str:
     vol_cap = cam.L * cam.w * cam.h / 1_000_000.0
     vol_tot = peso_tot = 0.0
     items, cajas = {}, []
@@ -180,7 +196,9 @@ def _camion_json(c: int, cam, placed, med, letras, colores, pallets=(), tarima=1
             ',"m":' + str((por_caja or {}).get(cod, 1)) +
             ',"L":' + fmt_num(dL) + ',"W":' + fmt_num(dW) + ',"H":' + fmt_num(dH) +
             ',"pesoU":' + fmt_num(pu) + ',"letra":"' + letras[(c, cod)] +
-            '","color":"' + colores[(c, cod)] + '"' + (',"zona":"' + _js(zona_de.get(cod, "")) + '"' if zona_de.get(cod) else "") + "}")
+            '","color":"' + colores[(c, cod)] + '"' + (',"zona":"' + _js(zona_de.get(cod, "")) + '"' if zona_de.get(cod) else "") +
+            ((',"rot":' + ("true" if restricciones[cod][0] else "false") + ',"inc":' + ("true" if restricciones[cod][1] else "false") +
+              ',"apil":' + ("true" if restricciones[cod][2] else "false")) if restricciones and cod in restricciones else "") + "}")
     pal_json = ",".join(
         '{"x":' + fmt_num(p.get("x", 0)) + ',"y":' + fmt_num(p.get("y", 0)) +
         ',"dl":' + fmt_num(p.get("dl", 0)) + ',"dw":' + fmt_num(p.get("dw", 0)) +

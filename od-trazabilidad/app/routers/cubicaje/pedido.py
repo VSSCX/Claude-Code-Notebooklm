@@ -101,7 +101,7 @@ def _cubicar(numero, body: dict, s: Session):
     from ...cubicaje.mda import Posicion
     from ...cubicaje.mda_predist import FilaPredist
     from ...cubicaje.motor import Entrada, ModoNoPortado, segmentar
-    from ...cubicaje.visor import construir_json
+    from ...cubicaje.visor import construir_json, restricciones_visor
     from ...integrations import base_medidas
     from ...models import Config
 
@@ -226,7 +226,8 @@ def _cubicar(numero, body: dict, s: Session):
         rm = camiones_vista(s)["rampla"]
         cams = r.camiones or [_Cam(numero=1, tipo=rm[0], L=rm[1], w=rm[2], h=rm[3])]
         datos_visor = construir_json(r.placed, cams, es_sda=bool(r.pallets), pallets=r.pallets,
-                                      cliente=cliente, modo=r.modo, por_caja=r.por_caja)
+                                      cliente=cliente, modo=r.modo, por_caja=r.por_caja,
+                                      restricciones=restricciones_visor(r.placed, entrada.medidas))
         html = html_visor(plantilla, datos_visor)
         for viejo in carpeta.glob(f"{nombre_visor}_*.html"):         # deja solo el último
             viejo.unlink(missing_ok=True)

@@ -174,8 +174,8 @@ function vistaVev(){
     <div class="mesa">
       <section class="panel mesa-carga" aria-label="Grupos de carga">
         <div class="panel-h"><h2>Grupos</h2><span class="small muted num">${fmt(v.grupos.length)} ${v.grupos.length === 1 ? 'grupo' : 'grupos'} · ${fmt(nProd)} productos · ${fmt(vevUnidades())} un.</span><span class="spacer"></span>
-          <label class="btn quiet sm" title="Una o varias plantillas de Excel con SKU y Unidades: cada una es un grupo">${ICON.file} Subir Excel<input type="file" accept=".xlsx,.xls,.csv" multiple data-vev-archivo hidden></label>
-          <a class="btn quiet sm" href="/api/cubicaje-libre/plantilla" title="Plantilla de Excel">Plantilla</a>
+          <label class="btn quiet sm" title="Una o varias plantillas de Excel con Código SAP, Cantidad y Zona: cada una es un grupo">${ICON.file} Subir Excel<input type="file" accept=".xlsx,.xls,.csv" multiple data-vev-archivo hidden></label>
+          <a class="btn quiet sm" href="/api/cubicaje-vev/plantilla" title="Plantilla de Excel: Código SAP, Cantidad y Zona (Z1, Z2... ZN)">Plantilla</a>
           <button type="button" class="btn quiet sm" data-vev="pegar-abrir" aria-pressed="${v.pegar}">Pegar</button>
           <button type="button" class="btn quiet sm" data-vev="vaciar" ${vacia ? 'disabled' : ''}>Vaciar</button></div>
         <div class="panel-b">

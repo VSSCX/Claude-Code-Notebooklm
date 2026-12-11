@@ -26,7 +26,7 @@ ALIAS = {
     "sucursal_cod": ["codigo local", "cod local", "n local", "numero local", "cod sucursal",
                      "codigo sucursal", "cod tienda", "codigo tienda", "centro", "cdigo local", "cd local"],
     # varios candidatos: gana el que coincide con la Base de Medidas. En empate, este orden.
-    "sku": ["material", "cod prov", "cd prov", "codigo proveedor", "cdigo proveedor", "cod proveedor", "sku", "codigo", "codigo material",
+    "sku": ["material", "codigo sap", "cod sap", "cdigo sap", "cod prov", "cd prov", "codigo proveedor", "cdigo proveedor", "cod proveedor", "sku", "codigo", "codigo material",
             "cod material", "codigo producto", "cod producto", "articulo", "item",
             "cdigo",       # "Cód." mal codificado (�) llega sin la vocal
             "sku cliente", "sku del cliente", "material cliente", "codigo producto cliente", "cod producto cliente"],   # el código del cliente: se cruza con la maestra

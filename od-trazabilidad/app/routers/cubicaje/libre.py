@@ -195,7 +195,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
     from ...cubicaje.mda import Posicion
     from ...cubicaje.mda_predist import FilaPredist
     from ...cubicaje.motor import Entrada, ModoNoPortado, segmentar
-    from ...cubicaje.visor import construir_json
+    from ...cubicaje.visor import construir_json, restricciones_visor
 
     cliente = str(body.get("cliente") or "").strip().upper()
     from ...cubicaje.motor import resolver_destino
@@ -446,7 +446,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
             cams_full = [_Cam(numero=1, tipo=b0.tipo, L=b0.L, w=b0.w, h=b0.h)]
         por_caja_visor = {**{k: v for x in partes for k, v in x.por_caja.items()}, **por_caja}
         json_completo = construir_json(placed, cams_full, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo, por_caja=por_caja_visor,
-                                       secuencia=es_vev)
+                                       secuencia=es_vev, restricciones=restricciones_visor(placed, cache))
         if es_vev:                                           # la indicación para el operador: qué bloque va al fondo y cuál a la puerta
             completo = json.loads(json_completo)
             doc["orden_carga"] = vistas.orden_carga(completo)
@@ -488,7 +488,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                     [_Cam(numero=1, tipo=base_cam.tipo, L=base_cam.L, w=base_cam.w, h=base_cam.h)])
         plantilla = _Path(_st.plantilla_visor).read_text(encoding="utf-8")
         datos_visor = construir_json(placed, cams, es_sda=bool(pallets_visor), pallets=pallets_visor, modo=modo,
-                                    por_caja=por_caja_visor, secuencia=es_vev)
+                                    por_caja=por_caja_visor, secuencia=es_vev, restricciones=restricciones_visor(placed, cache))
         html = html_visor(plantilla, datos_visor)
         for viejo in carpeta.glob(f"{nombre_visor}_*.html"):
             viejo.unlink(missing_ok=True)

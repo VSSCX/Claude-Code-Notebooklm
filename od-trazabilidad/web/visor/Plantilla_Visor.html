@@ -1092,6 +1092,9 @@ function ED_advertencias(cam,rej,b){
     rej.cerca(b.x,b.y,b.dx,b.dy).forEach(o=>{if(o!==b&&Math.abs(o.z+o.dz-b.z)<0.7){const a=sup(o.x,o.y,o.dx,o.dy);if(a>0){area+=a;if(ED_pesoDe(o.cod)<ED_pesoDe(b.cod)-1e-6)masLiviano=true;}}});
     if(area/total<0.7)av.push('apoya poco ('+Math.round(100*area/total)+'% de la base)');
     if(masLiviano)av.push('va una caja más pesada sobre otra más liviana');
+    let noApila=null;
+    rej.cerca(b.x,b.y,b.dx,b.dy).forEach(o=>{if(o!==b&&Math.abs(o.z+o.dz-b.z)<0.7&&sup(o.x,o.y,o.dx,o.dy)>0&&!ED_flag(o,'apil'))noApila=o;});
+    if(noApila)av.push('va sobre '+ED_nombreDe(noApila)+', que no se apila');
   }
   return av;
 }
@@ -1187,13 +1190,14 @@ function ED_asentar(cam,lista){
     if(!ED_dentro(cam,b.x,b.y,b.z,b.dx,b.dy,b.dz))return {ok:false,msg:'No se puede: las cajas de arriba ya no cabrían en el camión.'};
     rej.add(b);ED_pal(cam,b);
   }
-  const rf=ED_rejilla(cam,null);let poco=0,pesada=0;
-  orden.forEach(function(b){ED_advertencias(cam,rf,b).forEach(function(x){if(/apoya poco/.test(x))poco++;else pesada++;});});
+  const rf=ED_rejilla(cam,null);let poco=0,pesada=0,noapila=0;
+  orden.forEach(function(b){ED_advertencias(cam,rf,b).forEach(function(x){if(/apoya poco/.test(x))poco++;else if(/no se apila/.test(x))noapila++;else pesada++;});});
   const m=[],av=[];
   if(bajan.length)m.push(bajan.length+(bajan.length===1?' caja de arriba bajó':' cajas de arriba bajaron')+' para apoyarse.');
   if(suben.length)m.push(suben.length+(suben.length===1?' caja de arriba subió':' cajas de arriba subieron')+' para no chocar.');
   if(poco){av.push('poco apoyo');m.push('Ojo: '+poco+(poco===1?' quedó':' quedaron')+' con poco apoyo.');}
   if(pesada){av.push('peso');m.push('Ojo: '+pesada+(pesada===1?' caja más pesada quedó':' cajas más pesadas quedaron')+' sobre una más liviana.');}
+  if(noapila){av.push('no apilable');m.push('Ojo: '+noapila+(noapila===1?' caja quedó':' cajas quedaron')+' sobre un producto que no se apila.');}
   return {ok:true,msg:m.join(' '),av:av};
 }
 function ED_seleccionar(b,ambito){
@@ -1314,25 +1318,90 @@ function ED_empujar(dx,dy){
 }
 
 /* ---- Girar, voltear, quitar ---- */
-function ED_reubicar(b,x,y,dx,dy,dz,enSitio){
+/* Restricciones del producto según la Base de Medidas (rotable, inclinable, apilable). No impiden nada: el analista decide, y si no se cumplen se avisa. */
+function ED_flag(b,k){const it=(ED_cam().items||[]).find(i=>i.cod===b.cod);return !it||it[k]===undefined||it[k]===null?true:!!it[k];}
+function ED_nombreDe(b){const it=(ED_cam().items||[]).find(i=>i.cod===b.cod);return (it&&it.desc)||String(b.cod).split('@')[0];}
+function ED_avisoRestr(b,accion){
+  const av=[];
+  if(accion==='girar'&&!ED_flag(b,'rot'))av.push(ED_nombreDe(b)+' no está marcado como rotable en la Base de Medidas');
+  if(accion==='acostar'&&!ED_flag(b,'inc'))av.push(ED_nombreDe(b)+' no se debe acostar (no es inclinable en la Base de Medidas)');
+  return av;
+}
+/* Pone la caja con otra orientación (dx, dy, dz) alrededor del mismo centro. Si ahí choca con otra caja, la corre al lugar libre más cercano a la
+   misma altura y, si no hay, encima de otras cajas. Solo falla cuando no cabe en el camión (largo, ancho o techo) o no hay espacio libre. */
+function ED_reubicarCerca(b,cx,cy,dx,dy,dz,extra){
   const c=ED_cam();
-  if(dx>c.L+0.5||dy>c.W+0.5||dz>c.H+0.5)return {ok:false,msg:'No cabe en el camión con esa orientación.'};
-  x=Math.max(0,Math.min(c.L-dx,x));y=Math.max(0,Math.min(c.W-dy,y));
-  const rej=ED_rejilla(c,new Set([b])),z=ED_zApoyo(c,rej,x,y,dx,dy);
-  if(enSitio&&z>b.z+0.5)return {ok:false,msg:'Así no cabe: choca con la caja de al lado.'};     // girar o voltear no la sube encima de otra: o cabe donde está, o no
-  if(!ED_dentro(c,x,y,z,dx,dy,dz))return {ok:false,msg:'No cabe ahí con esa orientación: choca con el techo.'};
-  Object.assign(b,{x:ED_r1(x),y:ED_r1(y),z:ED_r1(z),dx:dx,dy:dy,dz:dz});ED_pal(c,b);
-  const av=ED_advertencias(c,rej,b);
+  if(dx>c.L+0.5||dy>c.W+0.5)return {ok:false,msg:'Con esa orientación no cabe en el camión: queda de '+ED_r1(dx)+' × '+ED_r1(dy)+' cm y el piso mide '+ED_r1(c.L)+' × '+ED_r1(c.W)+' cm.'};
+  if(dz>c.H+0.5)return {ok:false,msg:'Con esa orientación queda de '+ED_r1(dz)+' cm de alto y el camión tiene '+ED_r1(c.H)+' cm.'};
+  const rej=ED_rejilla(c,new Set([b].concat(ED_arriba([b]))));      // lo que descansa encima no cuenta: después de girar baja o sube solo
+  const probar=function(x,y,mismo){
+    x=Math.max(0,Math.min(c.L-dx,x));y=Math.max(0,Math.min(c.W-dy,y));
+    const z=ED_zApoyo(c,rej,x,y,dx,dy);
+    if(mismo&&z>b.z+0.5)return null;                      // no sube encima de otra caja mientras haya lugar a su altura
+    if(!ED_dentro(c,x,y,z,dx,dy,dz))return null;
+    return {x:x,y:y,z:z};
+  };
+  const x0=cx-dx/2,y0=cy-dy/2;
+  let h=probar(x0,y0,true),corrido=0,encima=false;
+  for(const mismo of h?[]:[true,false]){
+    for(let r=5;r<=250&&!h;r+=5){
+      let mejor=null;
+      for(let ox=-r;ox<=r;ox+=5)for(let oy=-r;oy<=r;oy+=5){
+        if(Math.max(Math.abs(ox),Math.abs(oy))!==r)continue;
+        const p=probar(x0+ox,y0+oy,mismo);if(!p)continue;
+        const d=Math.hypot(p.x-x0,p.y-y0);if(!mejor||d<mejor.d)mejor={p:p,d:d};
+      }
+      if(mejor){h=mejor.p;corrido=mejor.d;encima=!mismo;}
+    }
+    if(h)break;
+  }
+  if(!h)return {ok:false,msg:'No hay espacio libre cerca para esa orientación. Muévela a un lugar con espacio o quita alguna caja.'};
+  Object.assign(b,{x:ED_r1(h.x),y:ED_r1(h.y),z:ED_r1(h.z),dx:dx,dy:dy,dz:dz});ED_pal(c,b);
+  const av=ED_advertencias(c,rej,b).concat(extra||[]),m=[];
+  if(corrido>0.5)m.push('Se corrió '+Math.round(corrido)+' cm para que cupiera.');
+  if(encima)m.push('Quedó apoyada sobre otras cajas.');
+  if(av.length)m.push('Ojo: '+av.join('; ')+'.');
+  return {ok:true,msg:m.join(' '),av:av};
+}
+/* Girar 90° sobre su propio eje (el vertical): cada caja sobre su centro. Si choca, una sola caja se corre al lugar libre más cercano; varias se giran solo si caben todas. */
+function ED_girar(){
+  if(!EDIT.sel.length)return;
+  if(EDIT.ambito==='pallet'){ED_msg('El pallet entero no se gira aquí: elige «Caja», «Con encima» o «Producto».','err');return;}
+  const sel=EDIT.sel.slice(),arriba=ED_arriba(sel);
+  if(sel.length===1){
+    const b=sel[0],cx=b.x+b.dx/2,cy=b.y+b.dy/2,av0=ED_avisoRestr(b,'girar');
+    ED_hacer('girar',[cur],function(){return ED_reubicarCerca(b,cx,cy,b.dy,b.dx,b.dz,av0);},arriba);
+    return;
+  }
+  ED_hacer('girar',[cur],function(){return ED_girarGrupo(sel);},arriba);
+}
+function ED_girarGrupo(sel){
+  const c=ED_cam(),excl=new Set(sel.concat(ED_arriba(sel))),rej=ED_rejilla(c,excl);
+  const nuevo=sel.map(b=>({b:b,dx:b.dy,dy:b.dx,x:b.x+b.dx/2-b.dy/2,y:b.y+b.dy/2-b.dx/2}));      // cada caja sobre su propio centro
+  const choque=(a,x,y,dx,dy,z,dz)=>ED_solapa(a.x,a.y,a.dx,a.dy,x,y,dx,dy)&&a.b.z<z+dz-0.05&&a.b.z+a.b.dz>z+0.05;
+  for(const n of nuevo){
+    if(n.x<-0.5||n.y<-0.5||n.x+n.dx>c.L+0.5||n.y+n.dy>c.W+0.5)return {ok:false,msg:'Giradas así, algunas cajas se saldrían del camión. Muévelas primero hacia el centro.'};
+    let choca=false;
+    rej.cerca(n.x,n.y,n.dx,n.dy).forEach(o=>{if(choque(n,o.x,o.y,o.dx,o.dy,o.z,o.dz))choca=true;});
+    if(choca)return {ok:false,msg:'Giradas así, algunas cajas chocan con otras. Gira una por una («Caja») o muévelas primero a un lugar con espacio.'};
+  }
+  for(let i=0;i<nuevo.length;i++)for(let j=i+1;j<nuevo.length;j++){
+    const o=nuevo[j];if(choque(nuevo[i],o.x,o.y,o.dx,o.dy,o.b.z,o.b.dz))return {ok:false,msg:'Giradas así, las cajas chocan entre sí. Gira una por una («Caja»).'};
+  }
+  nuevo.forEach(n=>{Object.assign(n.b,{x:ED_r1(n.x),y:ED_r1(n.y),dx:n.dx,dy:n.dy});ED_pal(c,n.b);});
+  const rf=ED_rejilla(c,null),av=[],vistos=new Set();
+  sel.forEach(b=>{if(vistos.has(b.cod))return;vistos.add(b.cod);ED_avisoRestr(b,'girar').forEach(x=>av.push(x));});
+  sel.forEach(b=>ED_advertencias(c,rf,b).forEach(x=>{if(av.indexOf(x)<0)av.push(x);}));
   return {ok:true,msg:av.length?'Ojo: '+av.join('; ')+'.':'',av:av};
 }
-function ED_girar(){
-  if(EDIT.sel.length!==1)return;const b=EDIT.sel[0],cx=b.x+b.dx/2,cy=b.y+b.dy/2,arriba=ED_arriba([b]);
-  ED_hacer('girar',[cur],function(){return ED_reubicar(b,cx-b.dy/2,cy-b.dx/2,b.dy,b.dx,b.dz,true);},arriba);
-}
-function ED_voltear(){
-  if(EDIT.sel.length!==1)return;const b=EDIT.sel[0],cx=b.x+b.dx/2,cy=b.y+b.dy/2,arriba=ED_arriba([b]);
-  const nd={dx:b.dz,dy:b.dx,dz:b.dy};          // la altura pasa a ser el otro lado: tres vueltas y vuelve a como estaba
-  ED_hacer('voltear',[cur],function(){return ED_reubicar(b,cx-nd.dx/2,cy-nd.dy/2,nd.dx,nd.dy,nd.dz,true);},arriba);
+/* Acostar una caja: queda de lado o de frente, con otra cara hacia arriba.
+   «de lado» gira sobre su largo (el ancho pasa a ser el alto); «de frente» gira sobre su ancho (el largo pasa a ser el alto). */
+function ED_acostar(eje){
+  if(EDIT.sel.length!==1){ED_msg('Para acostar una caja elige solo esa caja (modo «Caja»).','err');return;}
+  const b=EDIT.sel[0],cx=b.x+b.dx/2,cy=b.y+b.dy/2,arriba=ED_arriba([b]);
+  const nd=eje==='lado'?{dx:b.dx,dy:b.dz,dz:b.dy}:{dx:b.dz,dy:b.dy,dz:b.dx};
+  const av0=ED_avisoRestr(b,'acostar');
+  ED_hacer('acostar',[cur],function(){return ED_reubicarCerca(b,cx,cy,nd.dx,nd.dy,nd.dz,av0);},arriba);
 }
 function ED_quitar(){
   if(!EDIT.sel.length)return;
@@ -1443,7 +1512,7 @@ function ED_msg(t,tipo,accion){
   el.hidden=false;el.className='ed-aviso '+(tipo||'');
   const s=document.createElement('span');s.textContent=t;el.appendChild(s);
   if(accion){const b=document.createElement('button');b.type='button';b.textContent=accion.txt;b.onclick=function(){el.hidden=true;accion.fn();};el.appendChild(b);}
-  EDIT.msgT=setTimeout(function(){el.hidden=true;},accion?10000:6000);
+  EDIT.msgT=setTimeout(function(){el.hidden=true;},accion?10000:(tipo==='ok'?6000:10000));
 }
 function ED_panel(){
   const p=document.getElementById('edit');if(!p)return;
@@ -1456,7 +1525,7 @@ function ED_panel(){
   document.querySelectorAll('#ed-ambito button').forEach(function(x){
     const a=x.getAttribute('data-a');x.setAttribute('aria-pressed',String(EDIT.ambito===a));
     x.disabled=(a==='pallet'&&(!b.pal||EDIT.solo));});    // en la vista de un pallet suelto no hay otro camión ni se saca el pallet entero
-  document.getElementById('ed-girar').disabled=n!==1;document.getElementById('ed-voltear').disabled=n!==1;
+  document.getElementById('ed-girar').disabled=EDIT.ambito==='pallet';document.getElementById('ed-lado').disabled=n!==1;document.getElementById('ed-frente').disabled=n!==1;
   document.getElementById('ed-des').disabled=!EDIT.hist.length;document.getElementById('ed-reh').disabled=!EDIT.rehacer.length;
   document.getElementById('ed-pasar-fila').hidden=EDIT.solo;
   const sel=document.getElementById('ed-dest'),prev=sel.value;
@@ -1477,21 +1546,21 @@ function ED_ambito(a){if(!EDIT.anc)return;ED_seleccionar(EDIT.anc,a);}
   '#edit .ed-seg button[aria-pressed="true"]{background:#2f4fe0;color:#fff}#edit .ed-p{background:#2f4fe0;color:#fff;border-color:#2f4fe0}#edit .ed-p:hover:not(:disabled){background:#2540c4}'+
   '#edit .ed-q{color:#b42318;border-color:#f1c4c0}#edit select,#edit input{font:12px "Segoe UI",system-ui,sans-serif;border:1px solid #8893a3;border-radius:8px;padding:4px 6px;min-width:0}#edit select{flex:1}#edit input{width:54px}'+
   '#edit .ed-h{margin-top:8px;color:#5b6574;font-size:11.5px}'+
-  '#ed-aviso{position:absolute;left:12px;bottom:12px;z-index:4;max-width:min(520px,calc(100% - 24px));display:flex;gap:10px;align-items:center;background:#fff;color:#161b26;border:1px solid #d2d9e3;border-radius:12px;box-shadow:0 6px 22px rgba(13,17,25,.28);padding:9px 12px;font:600 12.5px/1.35 "Segoe UI",system-ui,sans-serif}#ed-aviso[hidden]{display:none}'+
+  '#ed-aviso{position:absolute;right:12px;left:auto;bottom:12px;z-index:4;max-width:min(520px,calc(100% - 24px));display:flex;gap:10px;align-items:center;background:#fff;color:#161b26;border:1px solid #d2d9e3;border-radius:12px;box-shadow:0 6px 22px rgba(13,17,25,.28);padding:9px 12px;font:600 12.5px/1.35 "Segoe UI",system-ui,sans-serif}#ed-aviso[hidden]{display:none}'+
   '#ed-aviso.err{border-color:#b42318;color:#b42318}#ed-aviso.warn{border-color:#e09100;color:#8a5300}#ed-aviso.ok{border-color:#1e8a5b}#ed-aviso button{font:700 12px "Segoe UI",system-ui,sans-serif;border:0;background:#e8edfe;color:#2f4fe0;border-radius:8px;padding:5px 10px;cursor:pointer;flex:none}';
   document.head.appendChild(st);
   const d=document.createElement('div');d.id='edit';d.hidden=true;d.setAttribute('role','group');d.setAttribute('aria-label','Ajustes a mano');
   d.innerHTML='<div class="ed-t"><b id="ed-n"></b><span id="ed-det"></span></div>'+
    '<div class="ed-seg" id="ed-ambito" role="group" aria-label="Qué se mueve"><button type="button" data-a="caja" title="Solo esta caja">Caja</button><button type="button" data-a="columna" title="Esta caja y lo que tiene encima">Con encima</button><button type="button" data-a="producto" title="Todas las cajas de este producto en el camión">Producto</button><button type="button" data-a="pallet" title="Todo el pallet, con su tarima">Pallet</button></div>'+
-   '<div class="ed-f"><button type="button" id="ed-girar" title="Girar 90° (R)">Girar</button><button type="button" id="ed-voltear" title="Voltear: otra cara queda arriba (V)">Voltear</button><button type="button" id="ed-quitar" class="ed-q" title="Quitar del camión (Supr)">Quitar</button></div>'+
+   '<div class="ed-f"><button type="button" id="ed-girar" title="Girar 90° sobre su propio eje (R)">Girar</button><button type="button" id="ed-lado" title="Acostar de lado: gira sobre su largo y otra cara queda arriba (T). Solo una caja.">De lado</button><button type="button" id="ed-frente" title="Acostar de frente: gira sobre su ancho y otra cara queda arriba (V). Solo una caja.">De frente</button><button type="button" id="ed-quitar" class="ed-q" title="Quitar del camión (Supr)">Quitar</button></div>'+
    '<div class="ed-f" id="ed-pasar-fila"><select id="ed-dest" aria-label="Camión de destino"></select><input id="ed-cant" type="number" min="1" title="Cuántas cajas del producto" aria-label="Cantidad de cajas"><button type="button" id="ed-pasar" class="ed-p">Pasar</button></div>'+
    '<div class="ed-f"><button type="button" id="ed-des" title="Deshacer (Ctrl+Z)">Deshacer</button><button type="button" id="ed-reh" title="Rehacer (Ctrl+Y)">Rehacer</button><button type="button" id="ed-listo">Listo</button></div>'+
-   '<div class="ed-h">Arrastra la caja para moverla, o usa las flechas (Mayús: 10 cm). Alt desactiva el imán.</div>';
+   '<div class="ed-h">Arrastra la caja para moverla, o usa las flechas (Mayús: 10 cm). Alt desactiva el imán. R gira 90°; T y V la acuestan de lado o de frente. Si el producto no admite el cambio, se avisa pero se hace.</div>';
   document.getElementById('stage').appendChild(d);
   d.addEventListener('click',function(e){
     const a=e.target.closest('[data-a]');if(a){ED_ambito(a.getAttribute('data-a'));return;}
     const id=e.target.id;
-    if(id==='ed-girar')ED_girar();else if(id==='ed-voltear')ED_voltear();else if(id==='ed-quitar')ED_quitar();
+    if(id==='ed-girar')ED_girar();else if(id==='ed-lado')ED_acostar('lado');else if(id==='ed-frente')ED_acostar('frente');else if(id==='ed-quitar')ED_quitar();
     else if(id==='ed-des')ED_deshacer();else if(id==='ed-reh')ED_rehacer();else if(id==='ed-listo')ED_soltar();
     else if(id==='ed-pasar'){const v=+document.getElementById('ed-dest').value;if(!isNaN(v))ED_pasar(v,+document.getElementById('ed-cant').value||0);}
   });
@@ -1513,7 +1582,7 @@ function ED_ambito(a){if(!EDIT.anc)return;ED_seleccionar(EDIT.anc,a);}
     const paso=e.shiftKey?10:1;let hecho=true;
     if(e.key==='ArrowLeft')ED_empujar(-paso,0);else if(e.key==='ArrowRight')ED_empujar(paso,0);
     else if(e.key==='ArrowUp')ED_empujar(0,-paso);else if(e.key==='ArrowDown')ED_empujar(0,paso);
-    else if(e.key==='r'||e.key==='R')ED_girar();else if(e.key==='v'||e.key==='V')ED_voltear();
+    else if(e.key==='r'||e.key==='R')ED_girar();else if(e.key==='t'||e.key==='T')ED_acostar('lado');else if(e.key==='v'||e.key==='V')ED_acostar('frente');
     else if(e.key==='Delete'||e.key==='Backspace')ED_quitar();else if(e.key==='Escape')ED_soltar();
     else hecho=false;
     if(hecho)e.preventDefault();
@@ -1534,7 +1603,7 @@ if (location.hash.indexOf('solo3d') >= 0){
   /* La plataforma muestra camiones, cifras y detalle en su propio panel: aqui solo va el 3D. */
   document.documentElement.classList.add('solo3d');
   var est3 = document.createElement('style');
-  est3.textContent = '.solo3d #side{display:none}.solo3d #viewhint{top:10px;right:12px}';
+  est3.textContent = '.solo3d #side{display:none}.solo3d #viewhint{top:10px;right:12px}.solo3d #ed-aviso{bottom:54px}';
   document.head.appendChild(est3);
 }
 if (location.hash.indexOf('compacto') >= 0){
