@@ -1518,3 +1518,6 @@ tr.etq-dif td{background:var(--warn-soft)}
 .vev-zona-in{width:58px;text-transform:uppercase}
 .vev-ordenz{display:flex;flex-direction:column;gap:4px;margin:0 0 10px;font-size:var(--t-xs);font-weight:600;color:var(--ink-2)}
 .vev-ordenz input{font-weight:500}
+/* VeV por equipos */
+.vev-z-t{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0}
+.vev-asig-z{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
