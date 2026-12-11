@@ -2544,14 +2544,15 @@ def _excel_zonas(tmp_path, filas, encabezado=("SKU", "Unidades", "Zona")):
     return ruta.read_bytes()
 
 
-def test_vev_lee_la_columna_zona_y_no_suma_el_mismo_sku_entre_zonas(c, tmp_path):
+def test_vev_lee_la_columna_zona_con_una_linea_por_fila_porque_cada_fila_es_una_entrega(c, tmp_path):
     skus = _medidas_vev(c, tmp_path)
     datos = _excel_zonas(tmp_path, [[skus[0], 3, "z1"], [skus[0], 2, "Z2"], [skus[1], 4, "1"], [skus[2], 5, "4p"], [skus[0], 1, "Z1"]])
-    d = c.post("/api/cubicaje-vev/leer", files={"file": ("Grupo_100.xlsx", datos)}).json()
-    assert {(x["sku"], x.get("zona")): x["qty"] for x in d["lineas"]} == {
-        (skus[0], "Z1"): 4, (skus[0], "Z2"): 2, (skus[1], "Z1"): 4, (skus[2], "Z4P"): 5}
+    d = c.post("/api/cubicaje-vev/leer", files={"file": ("plantilla.xlsx", datos)}).json()
+    # nada se suma: cada fila del archivo (la 2 es la primera de datos) es una línea con su número de fila
+    assert [(x["fila"], x["sku"], x["qty"], x["zona"]) for x in d["lineas"]] == [
+        (2, skus[0], 3, "Z1"), (3, skus[0], 2, "Z2"), (4, skus[1], 4, "Z1"), (5, skus[2], 5, "Z4P"), (6, skus[0], 1, "Z1")]
     assert d["lectura"]["columnas"]["zona"] == "Zona" and any("Zonas: Z1, Z2, Z4P" in n for n in d["lectura"]["notas"])
-    # sin la columna Zona todo sigue como antes
+    # sin la columna Zona todo sigue como antes: las filas repetidas se suman
     sin = c.post("/api/cubicaje-vev/leer", files={"file": ("g.xlsx", _excel_zonas(tmp_path, [[skus[0], 3], [skus[0], 2]], ("SKU", "Unidades")))}).json()
     assert sin["lineas"] == [{"sku": skus[0], "qty": 5}]
 
@@ -2608,3 +2609,27 @@ def test_la_plantilla_del_vev_trae_codigo_sap_cantidad_y_zona_y_se_puede_volver_
     mio = _excel_zonas(tmp_path, [[skus[0], 3, "Z1"], [skus[1], 2, "Z12"]], ("Código SAP", "Cantidad", "Zona"))
     d2 = c.post("/api/cubicaje-vev/leer", files={"file": ("mio.xlsx", mio)}).json()
     assert {(x["sku"], x["zona"]) for x in d2["lineas"]} == {(skus[0], "Z1"), (skus[1], "Z12")}
+
+
+def test_vev_por_equipos_cada_fila_de_la_plantilla_queda_en_un_equipo_y_se_baja_la_asignacion(c, tmp_path):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+    skus = _medidas_vev(c, tmp_path)
+    datos = _excel_zonas(tmp_path, [[skus[i % 6], 2, z] for i, z in enumerate(["Z1"] * 4 + ["Z2"] * 4 + ["Z3"] * 2)])
+    lineas = c.post("/api/cubicaje-vev/leer", files={"file": ("plantilla.xlsx", datos)}).json()["lineas"]
+    assert [l["fila"] for l in lineas] == list(range(2, 12))
+    # sin número de grupo ni nada más: la plantilla tal cual se cubica y los camiones salen como equipos
+    d = c.post("/api/cubicaje-vev", json={"lineas": [{**l, "origen": f"plantilla.xlsx|{l['fila']}"} for l in lineas], "vista": "rampla"}).json()
+    assert d["equipos"] and all(e["grupo"].startswith("Equipo ") for e in d["equipos"])
+    filas = sorted(f for e in d["equipos"] for f in e["filas"])
+    assert filas == list(range(2, 12))                           # cada entrega en un equipo, una sola vez
+    zonas_por_equipo = [set(e["zonas"]) for e in d["equipos"]]
+    assert set().union(*zonas_por_equipo) == {"Z1", "Z2", "Z3"} and all(len(a & b) == 0 for i, a in enumerate(zonas_por_equipo) for b in zonas_por_equipo[i + 1:])
+    assert d["equipos"][0]["camiones"] == [1] and d["unidades"] == 20
+    r = c.get("/api/cubicaje-vev/asignacion.xlsx")
+    assert r.status_code == 200
+    wb = load_workbook(BytesIO(r.content))
+    filas_x = list(wb["Entregas por equipo"].iter_rows(min_row=2, values_only=True))
+    assert len(filas_x) == 10 and all(f[0].startswith("Equipo ") and f[6] == "plantilla.xlsx" for f in filas_x)
+    assert {f[5] for f in filas_x} == set(range(2, 12)) and wb["Equipos"].max_row == 1 + len(d["equipos"])

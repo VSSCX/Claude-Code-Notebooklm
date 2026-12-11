@@ -246,10 +246,28 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
     def pedido_de(l: dict) -> str:
         """VeV: cada plantilla es un grupo y el grupo viaja como «pedido»; así el motor lo trata como un bloque. Sin grupo, todo es uno solo."""
         return (str(l.get("grupo") or "").strip() or "VeV") if es_vev else str(body.get("pedido") or "LIBRE")
+    def fila_de(l: dict, i: int) -> int:
+        """La fila de la plantilla (cada una es una entrega): así se sabe a qué equipo fue cada una. Sin fila propia, el orden en la lista."""
+        try:
+            return int(l.get("fila")) if l.get("fila") not in (None, "") else i + 1
+        except (TypeError, ValueError):
+            return i + 1
+
     def zona_de(l: dict) -> str:
         """VeV: la zona geográfica de la línea (Z1, Z4P...); en el resto de los cubicadores no existe."""
         return str(l.get("zona") or "").strip().upper() if es_vev else ""
-    for i, l in enumerate(lineas):
+    lineas_calc = lineas
+    if es_vev and not any(str(l.get("zona") or "").strip() for l in lineas):
+        # VeV sin zonas: las filas repetidas de un producto se suman (un solo bloque por producto); con zonas cada fila viaja con su entrega
+        suma: dict = {}
+        for l in lineas:
+            k = (domain.norm_sku(l.get("sku")).lower(), str(l.get("grupo") or ""))
+            if k in suma:
+                suma[k] = {**suma[k], "qty": float(suma[k].get("qty") or 0) + float(l.get("qty") or 0)}
+            else:
+                suma[k] = dict(l)
+        lineas_calc = list(suma.values())
+    for i, l in enumerate(lineas_calc):
         sku = domain.norm_sku(l.get("sku"))
         d = cache.get(sku.lower())
         if d is None and sku in kits:                       # un kit se cubica con las medidas de sus componentes
@@ -258,14 +276,14 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                 desconocidos += [c for c in faltan_k if c not in desconocidos]
             else:
                 posiciones.append(Posicion(sku=sku, desc=kits[sku].desc or sku, carga=float(l.get("qty") or 0),
-                                           pedido=pedido_de(l), fila=i + 1, zona=zona_de(l)))
+                                           pedido=pedido_de(l), fila=fila_de(l, i), zona=zona_de(l)))
             continue
         if d is None:
             desconocidos.append(sku)
             continue
         posiciones.append(
             Posicion(sku=sku, desc=d.desc or sku, carga=float(l.get("qty") or 0),
-                     pedido=pedido_de(l), fila=i + 1, zona=zona_de(l)))
+                     pedido=pedido_de(l), fila=fila_de(l, i), zona=zona_de(l)))
 
     pre = [FilaPredist(sucursal=str(x.get("sucursal", "")).strip().upper(),
                        sku=domain.norm_sku(x.get("sku")), unidades=float(x.get("qty") or 0))
@@ -312,6 +330,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
             raise HTTPException(422, str(e)) from e
 
     grupos_vev = [g for r in partes for g in r.grupos]
+    equipos_vev = [e for r in partes for e in r.equipos]
     base = _merge_resultados(partes, list(pallet)) if partes else {
         "camiones": [], "filas": [], "filas04": [], "pallets_detalle": [], "placed": [],
         "avisos": [], "sin_medidas": [], "sin_ubicar": {}, "pallet": list(pallet), "unidades": 0}
@@ -400,6 +419,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
                     f["unidades"] = f["unidades"] * m
         doc["unidades"] = sum(f["unidades"] for f in (doc.get("filas04") or doc.get("filas") or []))
     doc["por_caja_master"] = por_caja
+    doc["equipos"] = equipos_vev                                 # VeV por zonas: cada camión con sus zonas y las filas de la plantilla que lleva
     doc["grupos_vev"] = grupos_vev                               # VeV con varios grupos: dónde quedó cada uno, o por qué no cupo
     resumen_carga.anotar(doc, placed)                            # unidades, bultos y kilos por camión y por pallet
     if "PREDISTRIBUIDO" in modo and pre:

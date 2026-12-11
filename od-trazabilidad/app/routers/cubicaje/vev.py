@@ -28,7 +28,8 @@ def cubicar_vev(body: dict, s: Session = Depends(get_session)):
         sku = str(x.get("sku", "")).strip()
         if sku:
             lineas.append({"sku": sku, "qty": max(float(x.get("qty") or 0), 0), "grupo": str(x.get("grupo") or "").strip(),
-                           "zona": norm_zona(x.get("zona"))})
+                           "zona": norm_zona(x.get("zona")), **({"fila": int(x["fila"])} if str(x.get("fila") or "").isdigit() else {}),
+                           **({"origen": str(x["origen"])[:120]} if x.get("origen") else {})})
     orden = [norm_zona(z) for z in (body.get("orden_zonas") or []) if str(z or "").strip()]
     return cubicar_carga({"lineas": lineas, "vista": body.get("vista") or "rampla", "orden_zonas": orden}, s, "vev")
 
@@ -39,15 +40,23 @@ def leer_vev(file: UploadFile = File(...), s: Session = Depends(get_session)):
     cada plantilla es un grupo, y los grupos los arma y los cubica la pantalla."""
     from ... import cargas
     try:
-        lec = cargas.leer_carga(file.file.read(), file.filename or "", _conocidos(s), homologacion=maestra.homologacion(""), con_zona=True)
+        lec = cargas.leer_carga(file.file.read(), file.filename or "", _conocidos(s), homologacion=maestra.homologacion(""), con_zona=True, por_fila=True)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
-    por_sku: dict[tuple[str, str], float] = {}                  # (SKU, zona): el mismo producto en dos zonas son dos líneas
-    for f in lec.filas:
-        por_sku[(f.sku, f.zona)] = por_sku.get((f.sku, f.zona), 0) + float(f.qty or 0)
-    if not por_sku:
+    if not lec.filas:
         raise HTTPException(422, "No encontré productos con unidades en el archivo.")
-    return {"lineas": [{"sku": k, "qty": v, **({"zona": z} if z else {})} for (k, z), v in por_sku.items()],
+    if "zona" in lec.columnas:
+        # con zonas, una línea por fila del archivo: cada fila es una entrega y hay que saber a qué equipo (camión) fue
+        lineas = [{"sku": f.sku, "qty": float(f.qty or 0), "fila": f.n, **({"zona": f.zona} if f.zona else {})} for f in lec.filas]
+    else:                                                       # sin zonas, las filas repetidas de un producto se suman
+        por_sku: dict[str, dict] = {}
+        for f in lec.filas:
+            if f.sku in por_sku:
+                por_sku[f.sku]["qty"] += float(f.qty or 0)
+            else:
+                por_sku[f.sku] = {"sku": f.sku, "qty": float(f.qty or 0)}
+        lineas = list(por_sku.values())
+    return {"lineas": lineas,
             "lectura": {"hoja": lec.hoja, "leidas": lec.leidas, "columnas": lec.columnas, "errores": lec.errores[:10], "notas": lec.notas}}
 
 
@@ -102,10 +111,10 @@ def plantilla_vev(s: Session = Depends(get_session)):
         ["Plantilla del cubicador VeV"],
         [""],
         ["1. Un producto por fila en la hoja «Carga»: Código SAP, Cantidad y Zona."],
-        ["2. Cada archivo que subes es un grupo (un camión): va completo y no se mezcla con otro grupo."],
+        ["2. Cada fila es una entrega. No hay que numerar grupos: el sistema arma los camiones (equipos) y después se crea un grupo por equipo."],
         ["3. Zona: Z1, Z2, Z3 ... ZN (también Z4P). La entrega el cliente. También se acepta solo el número (1, 2, 3)."],
-        ["4. La carga va zona por zona: la primera va al fondo del camión y cada zona nueva aprovecha los huecos de la anterior."],
-        ["   El orden de las zonas se cambia en la plataforma («Orden de carga de las zonas»)."],
+        ["4. Cada zona es un bloque que no se parte: va entera en un solo camión. El sistema decide qué zonas pueden ir juntas en un mismo camión"],
+        ["   y usa los menos camiones posibles. Dentro del camión se carga una zona tras otra (la primera al fondo); el orden se cambia en la plataforma."],
         ["5. Cada zona sale con su propio color y sus letras desde la A; el color es lo que distingue una zona de otra, incluso impreso en blanco y negro."],
         ["6. Un mismo producto puede ir en dos zonas: una fila por zona."],
         ["7. Los productos tienen que estar en la Base de Medidas. Los que no estén se avisan y no se cubican."],
@@ -132,6 +141,51 @@ def excel_vev(s: Session = Depends(get_session)):
     if c is None:
         raise HTTPException(404, "Todavía no hay una carga VeV cubicada.")
     return _excel_cubicaje(_json.loads(c.valor), "cubicaje_vev")
+
+
+@router.get("/cubicaje-vev/asignacion.xlsx")
+def asignacion_vev(s: Session = Depends(get_session)):
+    """Qué entrega (cada fila de la plantilla) va en qué equipo y camión: lo que se necesita para crear las entregas en SAP y armar un grupo por equipo."""
+    import json as _json
+    from io import BytesIO
+
+    from fastapi.responses import StreamingResponse
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    from ...models import Config
+    c = s.get(Config, "cubicaje_vev")
+    doc = _json.loads(c.valor) if c else {}
+    equipos = doc.get("equipos") or []
+    if not equipos:
+        raise HTTPException(404, "Todavía no hay equipos: sube la plantilla con la columna Zona y se arman solos.")
+    de_fila = {f: e for e in equipos for f in e.get("filas") or []}
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Entregas por equipo"
+    ws.append(["Equipo", "Camión", "Zona", "Código SAP", "Cantidad", "Fila en la plantilla", "Archivo"])
+    orden = {e["equipo"]: i for i, e in enumerate(equipos)}
+    for l in sorted(doc.get("lineas") or [], key=lambda x: (orden.get(de_fila.get(int(x.get("fila") or 0), {}).get("equipo"), 10 ** 6), str(x.get("zona") or ""), int(x.get("fila") or 0))):
+        e = de_fila.get(int(l.get("fila") or 0))
+        archivo, _sep, fila_orig = str(l.get("origen") or "").partition("|")
+        ws.append([f"Equipo {e['equipo']}" if e else "Sin cargar", ", ".join(str(x) for x in (e or {}).get("camiones") or []), l.get("zona") or "",
+                   l.get("sku"), l.get("qty"), int(fila_orig) if fila_orig.isdigit() else l.get("fila"), archivo])
+    r = wb.create_sheet("Equipos")
+    r.append(["Equipo", "Camión", "Zonas", "Entregas", "Unidades"])
+    for e in equipos:
+        r.append([f"Equipo {e['equipo']}", ", ".join(str(x) for x in e.get("camiones") or []), " + ".join(e.get("zonas") or []), e.get("entregas"), e.get("unidades")])
+    for hoja in wb.worksheets:
+        for celda in hoja[1]:
+            celda.font = Font(bold=True, color="FFFFFF")
+            celda.fill = PatternFill("solid", fgColor="1A2B4A")
+        for col in hoja.columns:
+            hoja.column_dimensions[col[0].column_letter].width = min(max(len(str(x.value or "")) for x in col) + 2, 40)
+        hoja.freeze_panes = "A2"
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": 'attachment; filename="vev_asignacion_equipos.xlsx"'})
 
 
 @router.get("/cubicaje-vev/faltantes.xlsx")

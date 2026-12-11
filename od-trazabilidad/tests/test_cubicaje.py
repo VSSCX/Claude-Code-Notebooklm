@@ -1131,7 +1131,7 @@ def _vev_zonas(lineas, orden=None):
     from app.cubicaje.core import Box
     from app.cubicaje.mda import Posicion, cubicaje_mda
     pos = [Posicion(sku=s, desc=s, carga=q, pedido="G1", fila=i + 1, zona=z) for i, (s, q, z) in enumerate(lineas)]
-    return cubicaje_mda(pos, ["G1"], _zonas_cache(), [Box(tipo="Rampla", L=1540, w=245, h=235)], vev=True, orden_zonas=orden)
+    return cubicaje_mda(pos, ["G1"], _zonas_cache(), [Box(tipo="Rampla", L=1540, w=245, h=235)], vev=True, orden_zonas=orden or ["Z1", "Z2", "Z3", "Z4"])
 
 
 LINEAS_ZONAS = [("a", 30, "Z1"), ("b", 25, "Z1"), ("c", 12, "Z2"), ("d", 20, "Z2"), ("a", 8, "Z2")]
@@ -1150,25 +1150,23 @@ def test_vev_zonas_se_cargan_una_tras_otra_y_el_mismo_sku_en_dos_zonas_son_dos_p
     assert {(f.sku, f.zona) for f in res.filas03} >= {("a", "Z1"), ("a", "Z2")}
 
 
-def test_vev_zonas_la_zona_nueva_aprovecha_los_huecos_de_la_anterior_sin_dejar_una_linea_recta():
+def test_vev_zonas_una_zona_no_se_cuela_delante_de_la_anterior():
+    """Primero se carga una zona y después la otra: la nueva puede montarse sobre lo último de la anterior, pero nunca quedar con una caja de la anterior
+    entre ella y la puerta (habría que mover esa zona para llegar a ella)."""
     res = _vev_zonas(LINEAS_ZONAS)
-    fin_z1 = max(p.x + p.oL for p in res.placed if p.zona == "Z1")
-    ini_z2 = min(p.x for p in res.placed if p.zona == "Z2")
-    assert ini_z2 < fin_z1 - 1, "la zona 2 debe empezar dentro del tramo de la zona 1, no después de su último producto"
-    # el camión queda más corto que poniendo cada zona completa una detrás de la otra
-    solo1 = _vev_zonas([x for x in LINEAS_ZONAS if x[2] == "Z1"])
-    solo2 = _vev_zonas([x for x in LINEAS_ZONAS if x[2] == "Z2"])
-    largo = lambda r: max(p.x + p.oL for p in r.placed)
-    assert largo(res) < largo(solo1) + largo(solo2) - 10
-    # y no se mezclan «como sea»: ninguna caja de la zona 2 llega al comienzo de la zona 1
-    inicio_z1_ultimos = sorted({p.x for p in res.placed if p.zona == "Z1"})[0]
-    assert ini_z2 > inicio_z1_ultimos + 40
+    z1 = [p for p in res.placed if p.zona == "Z1"]
+    z2 = [p for p in res.placed if p.zona == "Z2"]
+    assert min(p.x for p in z1) == 0 and max(p.x + p.oL for p in z2) > max(p.x + p.oL for p in z1)
+    assert _bloqueos(res.placed, ["Z1", "Z2"]) == 0
+    from app.cubicaje.core import SOLAPE_ZONAS_MAX
+    assert SOLAPE_ZONAS_MAX <= 1
 
 
 def test_vev_zonas_el_orden_de_carga_se_puede_cambiar():
     res = _vev_zonas(LINEAS_ZONAS, ["Z2", "Z1"])
     assert min(p.x for p in res.placed if p.zona == "Z2") == 0 and min(p.x for p in res.placed if p.zona == "Z1") > 0
-    assert [z for z in __import__("app.cubicaje.mda", fromlist=["x"]).orden_de_zonas(["Z4P", "Z2", "Z4", "Z1", "Z10"])] == ["Z1", "Z2", "Z4", "Z4P", "Z10"]
+    from app.cubicaje.mda import orden_de_zonas
+    assert orden_de_zonas(["Z4P", "Z2", "Z4", "Z1", "Z10"]) == ["Z10", "Z4P", "Z4", "Z2", "Z1"]       # las que no son del cliente, primero (al fondo)
 
 
 def test_vev_zonas_letras_desde_la_a_en_cada_zona_y_un_color_por_zona():
@@ -1199,38 +1197,61 @@ def test_vev_sin_zonas_sigue_igual():
     assert [it["letra"] for it in d["camiones"][0]["items"]] == ["A", "B", "C", "D"]
 
 
-def test_vev_zonas_nunca_queda_peor_que_cargar_zona_tras_zona():
-    """Con muchos productos el solape entre zonas ahorra largo (a veces un camión), y nunca cuesta más que dejarlas una detrás de la otra."""
-    import copy
-    import random
+def _cubos(n: int, zona: str, sku: str, ini: int):
+    from app.cubicaje.mda import Posicion
+    return [Posicion(sku=sku, desc=sku, carga=1, pedido="VeV", fila=ini + i, zona=zona) for i in range(n)]
 
-    from app.cubicaje.core import Box, cascada
+
+def _cache_cubos():
     from app.cubicaje.datos import Dims
-    from app.cubicaje.mda import VEV_VENTANAS, Posicion, construir_items, cubicaje_mda, restricciones_vev
-    rnd = random.Random(7)
-    cache, pos = {}, []
-    for z in (1, 2, 3):
-        for i in range(8):
-            sku = f"s{z}{i}"
-            cache[sku] = Dims(L=rnd.choice([40, 50, 60, 70, 80, 100]), w=rnd.choice([40, 50, 60, 70]), h=rnd.choice([30, 50, 70, 90, 120]), apilable=True,
-                              inclinable=False, rotable=False, piezas=1, desc=sku, max_camion=0, max_pallet=0, peso=20.0)
-            pos.append(Posicion(sku=sku, desc=sku, carga=rnd.randint(3, 40), pedido="G", fila=len(pos) + 1, zona=f"Z{z}"))
-    box = [Box(tipo="Rampla", L=1540, w=245, h=235)]
-    items = construir_items(pos, ["G"], cache)[0]
+    return {f"c{i}": Dims(L=60, w=60, h=60, apilable=True, inclinable=False, rotable=False, piezas=1, desc="", max_camion=0, max_pallet=0, peso=20.0)
+            for i in range(1, 6)}
 
-    def largo_total(kz):
-        mejor = None
-        for k in VEV_VENTANAS:
-            its, pl = copy.deepcopy(items), []
-            n, _ = cascada(its, box, restricciones_vev(k, kz), pl)
-            tot = (n, sum(max(p.x + p.oL for p in pl if p.container == c) for c in range(1, n + 1)))
-            mejor = tot if mejor is None or tot < mejor else mejor
-        return mejor
-    rigido = largo_total(0)
-    res = cubicaje_mda(pos, ["G"], cache, box, vev=True)
-    elegido = (len(res.camiones), sum(max(p.x + p.oL for p in res.placed if p.container == c) for c in range(1, len(res.camiones) + 1)))
-    assert not res.sin_ubicar
-    assert elegido[0] <= rigido[0] and (elegido[0] < rigido[0] or elegido[1] <= rigido[1] + 15)
+
+def test_vev_equipos_las_zonas_no_se_parten_y_se_juntan_las_que_caben_en_el_mismo_camion():
+    """El juego: qué zonas pueden ir juntas. Un camión de 6 m con cubos de 60 cm lleva 120; Z1 y Z3 suman 120 y Z2 y Z4 también."""
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import cubicaje_mda
+    pos = _cubos(75, "Z1", "c1", 1) + _cubos(50, "Z2", "c2", 100) + _cubos(45, "Z3", "c3", 200) + _cubos(70, "Z4", "c4", 300)
+    res = cubicaje_mda(pos, ["VeV"], _cache_cubos(), [Box(tipo="Rampla", L=620, w=245, h=235)], vev=True)
+    assert not res.sin_ubicar and len(res.camiones) == 2
+    assert sorted(sorted(e["zonas"]) for e in res.equipos) == [["Z1", "Z3"], ["Z2", "Z4"]]
+    # cada zona va entera en un solo camión
+    camiones_de = {}
+    for p in res.placed:
+        camiones_de.setdefault(p.zona, set()).add(p.container)
+    assert all(len(v) == 1 for v in camiones_de.values())
+    # y cada equipo sabe qué filas de la plantilla (entregas) lleva
+    por_equipo = {e["grupo"]: set(e["filas"]) for e in res.equipos}
+    todas = set().union(*por_equipo.values())
+    assert len(todas) == 240 and sum(len(v) for v in por_equipo.values()) == 240
+    assert all(e["entregas"] == len(e["filas"]) for e in res.equipos)
+    # el orden de carga de las zonas dentro de un camión sigue el orden de zonas
+    for e in res.equipos:
+        ps = [p for p in res.placed if p.container == e["camion"]]
+        if len(e["zonas"]) == 2:
+            a, b = e["zonas"]
+            assert min(p.x for p in ps if p.zona == a) == 0 and min(p.x for p in ps if p.zona == b) > 0
+
+
+def test_vev_equipos_una_zona_que_no_cabe_sola_en_un_camion_no_se_carga_ni_se_parte():
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import cubicaje_mda
+    pos = _cubos(150, "Z1", "c1", 1) + _cubos(30, "Z2", "c2", 200)
+    res = cubicaje_mda(pos, ["VeV"], _cache_cubos(), [Box(tipo="Rampla", L=620, w=245, h=235)], vev=True)
+    assert [tuple(e["zonas"]) for e in res.equipos] == [("Z2",)]
+    no = [g for g in res.grupos if not g["cabe"]]
+    assert len(no) == 1 and no[0]["grupo"] == "Zona Z1" and no[0]["camiones_necesarios"] >= 2 and no[0]["unidades"] == 150
+    assert res.sin_ubicar == {"c1 (Z1)": 150}
+    assert {p.zona for p in res.placed} == {"Z2"}
+
+
+def test_vev_equipos_sin_zonas_sigue_como_antes():
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import cubicaje_mda
+    pos = _cubos(30, "", "c1", 1) + _cubos(10, "", "c2", 100)
+    res = cubicaje_mda(pos, ["VeV"], _cache_cubos(), [Box(tipo="Rampla", L=620, w=245, h=235)], vev=True)
+    assert res.equipos == [] and not res.sin_ubicar and sum(p.n for p in res.placed) == 40
 
 
 def test_el_visor_recibe_las_restricciones_de_cada_producto_para_avisar_al_girar_o_acostar():
@@ -1252,3 +1273,72 @@ def test_el_visor_recibe_las_restricciones_de_cada_producto_para_avisar_al_girar
     # sin restricciones (cubicajes antiguos) el visor no avisa de nada
     sin = json.loads(construir_json(res.placed, res.camiones, secuencia=True))["camiones"][0]["items"]
     assert all("rot" not in i for i in sin)
+
+
+def _bloqueos(ps, zonas):
+    """Cajas de una zona que tienen entre ellas y la puerta una caja de una zona que se carga antes (habría que mover esa para llegar a ella)."""
+    n = 0
+    for i, a in enumerate(zonas):
+        for b in zonas[i + 1:]:
+            for pb in (p for p in ps if p.zona == b):
+                for pa in (p for p in ps if p.zona == a):
+                    if pa.x + pa.oL > pb.x + pb.oL + 0.5 and pa.y < pb.y + pb.oW - 0.1 and pa.y + pa.oW > pb.y + 0.1 and pa.z + pa.n * pa.oH > pb.z + 0.5:
+                        n += 1
+    return n
+
+
+def test_vev_equipos_ninguna_zona_queda_metida_en_medio_de_otra():
+    """Se descarga por zonas desde la puerta: nada de una zona cargada después puede tener, entre ella y la puerta, una caja de una zona cargada antes."""
+    import random
+
+    from app.cubicaje.core import Box
+    from app.cubicaje.datos import Dims
+    from app.cubicaje.mda import Posicion, cubicaje_mda
+    rnd = random.Random(5)
+    cache, pos = {}, []
+    for z in (1, 2, 3):
+        for i in range(7):
+            sku = f"p{z}{i}"
+            cache[sku] = Dims(L=rnd.choice([40, 50, 60, 70, 80]), w=rnd.choice([40, 50, 60]), h=rnd.choice([30, 45, 60, 85, 100]), apilable=True,
+                              inclinable=False, rotable=False, piezas=1, desc=sku, max_camion=0, max_pallet=0, peso=20.0)
+            for _ in range(rnd.randint(1, 3)):                  # varias entregas del mismo producto
+                pos.append(Posicion(sku=sku, desc=sku, carga=rnd.randint(1, 4), pedido="VeV", fila=len(pos) + 2, zona=f"Z{z}"))
+    res = cubicaje_mda(pos, ["VeV"], cache, [Box(tipo="Rampla", L=1540, w=245, h=235)], vev=True)
+    assert not res.sin_ubicar and res.equipos
+    assert sorted(f for e in res.equipos for f in e["filas"]) == sorted(p.fila for p in pos)          # toda entrega va en algún equipo, una sola vez
+    juntas = 0
+    for e in res.equipos:
+        ps = [p for p in res.placed if p.container == e["camion"]]
+        juntas += max(len(e["zonas"]) - 1, 0)
+        assert _bloqueos(ps, e["zonas"]) == 0, f"hay cajas que quedan detrás de otra zona en {e['grupo']}"
+    assert juntas >= 1            # el escenario obliga a juntar zonas en un camión
+
+
+def test_vev_el_orden_de_carga_por_defecto_es_el_del_cliente_z3_al_fondo_y_z1_en_la_cola():
+    """El cliente descarga Z1, Z2, Z4, Z4P, Z3 (la Z1 primero): se carga al revés, así que la Z3 va junto a la cabina y la Z1 junto a las puertas."""
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import Posicion, cubicaje_mda, orden_de_zonas
+    assert orden_de_zonas(["Z1", "Z2", "Z3", "Z4", "Z4P"]) == ["Z3", "Z4P", "Z4", "Z2", "Z1"]
+    pos = []
+    for k, z in enumerate(["Z1", "Z2", "Z3", "Z4", "Z4P"]):
+        pos += _cubos(10, z, f"c{k + 1}", 100 * k + 1)
+    res = cubicaje_mda(pos, ["VeV"], _cache_cubos(), [Box(tipo="Rampla", L=1540, w=245, h=235)], vev=True)
+    assert len(res.equipos) == 1 and res.equipos[0]["zonas"] == ["Z3", "Z4P", "Z4", "Z2", "Z1"]
+    inicio = {z: min(p.x for p in res.placed if p.zona == z) for z in ("Z1", "Z2", "Z3", "Z4", "Z4P")}
+    assert inicio["Z3"] == 0 and inicio["Z3"] <= inicio["Z4P"] <= inicio["Z4"] <= inicio["Z2"] <= inicio["Z1"]
+    assert _bloqueos(res.placed, res.equipos[0]["zonas"]) == 0
+
+
+def test_vev_equipos_las_cajas_de_una_zona_quedan_pegadas():
+    """Sin huecos entre los productos de una misma zona: cada caja toca a otra o al fondo, a la pared o al piso/a lo de abajo."""
+    from app.cubicaje.core import Box
+    from app.cubicaje.mda import cubicaje_mda
+    pos = _cubos(30, "Z1", "c1", 1) + _cubos(20, "Z1", "c2", 100) + _cubos(25, "Z2", "c3", 200)
+    res = cubicaje_mda(pos, ["VeV"], _cache_cubos(), [Box(tipo="Rampla", L=620, w=245, h=235)], vev=True)
+    ps = res.placed
+    for p in ps:
+        asentada = p.z < 0.1 or any(abs(q.z + q.n * q.oH - p.z) < 0.5 and q.x < p.x + p.oL and q.x + q.oL > p.x and q.y < p.y + p.oW and q.y + q.oW > p.y for q in ps)
+        assert asentada, "una caja quedó en el aire"
+        # hacia el fondo y hacia la pared: toca algo o el borde
+        toca_x = p.x < 0.1 or any(abs(q.x + q.oL - p.x) < 0.5 and q.y < p.y + p.oW - 0.1 and q.y + q.oW > p.y + 0.1 and q.z < p.z + p.n * p.oH and q.z + q.n * q.oH > p.z for q in ps)
+        assert toca_x, f"hueco hacia el fondo delante de la caja en x={p.x}"

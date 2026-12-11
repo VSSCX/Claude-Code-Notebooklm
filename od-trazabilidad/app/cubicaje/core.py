@@ -9,6 +9,8 @@ Se conservan los nombres del VBA en los comentarios para poder auditar línea a 
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -79,6 +81,9 @@ class Restric:                   # Public Type TRestric
     bloquePorSuc: bool = False
     bloquePorProducto: bool = False     # MDA «por producto»: cada producto de cada pedido es un bloque, como las sucursales
     juntarVeV: bool = True              # VeV: las unidades de un producto se ponen lo más cerca posible unas de otras
+    soporteMin: float = 0.0             # fracción mínima de la base que debe apoyar sobre lo de abajo (0 = la de siempre, SOPORTE_MIN)
+    sobresale: float = -1.0             # cm que una caja puede sobresalir de la base de lo de abajo (-1 = lo de siempre, TOL_BASE)
+    pisoPorZona: bool = False           # VeV por zonas: una zona tras otra; la nueva empieza desde el último producto de la anterior y nunca antes
     ventanaZona: int = -1               # VeV con zonas: cuántos bloques de la zona anterior puede invadir la zona nueva (-1 = los mismos que ventanaVeV)
     ventanaVeV: int = -1                # MDA «VeV»: cada producto es un bloque seguido, pero puede ocupar el espacio de los N bloques anteriores
                                         # (0 = como «por producto», solo después del anterior; -1 = apagado)
@@ -124,6 +129,10 @@ class _Estado:
     # Franjas de gx donde un producto (según clave) no tiene ninguna posición válida.
     # Se mantienen hasta que una colocación toca sus filas (ver invalidar_franjas).
     vacias: dict = field(default_factory=dict)
+    # VeV por zonas: hasta dónde llegan (en celdas de largo) las cajas de las zonas ya cargadas en cada carril del ancho. Una caja de la zona
+    # que se está cargando tiene que terminar a esa altura o más allá en todos sus carriles: si no, tendría una caja de otra zona entre ella y
+    # la puerta y habría que mover esa zona para llegar a ella. None = sin zonas.
+    lane_fin: object = None
 
     def __post_init__(self):
         self.hm = np.zeros((self.nx, self.ny), dtype=float)
@@ -139,6 +148,7 @@ class _Estado:
         otra.baseL, otra.baseW = self.baseL.copy(), self.baseW.copy()
         otra.cand = list(self.cand)
         otra.vacias = {k: set(v) for k, v in self.vacias.items()}
+        otra.lane_fin = None if self.lane_fin is None else self.lane_fin.copy()
         return otra
 
     def invalidar_franjas(self, x0: int, x1: int) -> None:
@@ -151,6 +161,9 @@ class _Estado:
 # ---------------------------------------------------------------------------
 # API pública
 # ---------------------------------------------------------------------------
+SOLAPE_ZONAS_MAX = 1                # VeV con zonas: la zona nueva solo puede entrar en lo último que cargó la anterior (nunca más atrás)
+
+
 def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: int, i_to: int,
                     restric: Restric, placed: list[Placement], acum: dict) -> None:
     """CubCore_MeterEnCamion. Índices i_from..i_to son 0-based INCLUSIVOS.
@@ -220,6 +233,8 @@ def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: 
         fines: list[int] = []                           # VeV: dónde terminó cada bloque de producto
         bloque_prev, ancla_lote = "", None              # kits: dónde quedó la última caja puesta de la línea de kit en curso
         zona_prev, piso_zona, suc_prev_zona_listo = "", 0, False     # VeV con zonas: zona en curso y hasta dónde puede entrar la siguiente en la anterior
+        zona_act = None                                  # por zonas: zona en curso y hasta dónde llegan, por carril, las ya cargadas y las de la zona en curso
+        fin_prev, fin_act = np.zeros(ny, dtype=np.int64), np.zeros(ny, dtype=np.int64)
         for si in ordn:
             if items[si].qty <= 0:
                 continue
@@ -236,12 +251,30 @@ def meter_en_camion(cL: float, cW: float, ch: float, items: list[Item], i_from: 
                     # Zonas: cuando empieza una zona nueva, ese punto es hasta donde puede entrar en la anterior (sus huecos y por encima de
                     # lo último que se cargó); ningún bloque de la zona nueva llega más atrás, así las zonas no se mezclan «como sea»
                     if items[si].zona != zona_prev and suc_prev_zona_listo:
-                        vz = restric.ventanaZona if restric.ventanaZona >= 0 else restric.ventanaVeV
+                        vz = restric.ventanaZona if restric.ventanaZona >= 0 else min(restric.ventanaVeV, SOLAPE_ZONAS_MAX)
                         pz = len(fines) - 1 - vz
                         piso_zona = fines[pz] if pz >= 0 else 0
                     x_min_suc = max(x_min_suc, piso_zona)
                     zona_prev, suc_prev_zona_listo = items[si].zona, True
                 ancla_lote = _colocar_columnas_sku(items[si], cL, cW, ch, restric, est, placed, acum, x_min_suc, ancla_lote)
+                continue
+            if restric.pisoPorZona:
+                # Una zona tras otra, mirando desde la puerta hacia el fondo: lo que se carga después queda hacia la puerta y se descarga antes.
+                # Por eso ninguna caja de una zona puede quedar entre una caja de zona anterior y la puerta (en su mismo carril): sí puede
+                # montarse sobre lo último de la zona anterior, siempre que llegue hasta donde llega eso.
+                if items[si].zona != zona_act:
+                    if zona_act is not None:
+                        fin_prev = np.maximum(fin_prev, fin_act)
+                        fin_act[:] = 0
+                        est.lane_fin = fin_prev.copy()
+                    zona_act = items[si].zona
+                n0 = len(placed)
+                ancla_lote = _colocar_columnas_sku(items[si], cL, cW, ch, restric, est, placed, acum, 0, ancla_lote)
+                for p in placed[n0:]:
+                    gy0 = int(round(p.y / CELL))
+                    gy1 = max(gy0 + 1, int(math.ceil((p.y + p.oW) / CELL - 1e-9)))
+                    fin_act[gy0:gy1] = np.maximum(fin_act[gy0:gy1], int(math.ceil((p.x + p.oL) / CELL - 1e-9)))
+                    p.x_piso = max(0.0, float(fin_prev[gy0:gy1].max()) * CELL - p.oL) if est.lane_fin is not None else 0.0
                 continue
             clave = f"{items[si].ped}|{items[si].cod}" if restric.bloquePorProducto else items[si].suc
             if (restric.bloquePorSuc or restric.bloquePorProducto) and clave != suc_prev:
@@ -302,7 +335,7 @@ def carga_mono_exacta(it: Item, box: Box, restric: Restric, placed: list[Placeme
                 return puestas
             placed.append(Placement(cod=it.cod, desc=it.desc, ped=it.ped, container=0, fila=it.fila,
                                     x=c * it.L, y=f * it.w, z=0.0, oL=it.L, oW=it.w, oH=it.h,
-                                    n=n, nivel=0, volM3=n * vol_u, peso=n * it.peso, suc=it.suc))
+                                    n=n, nivel=0, volM3=n * vol_u, peso=n * it.peso, suc=it.suc, zona=it.zona))
             it.qty -= n
             puestas += n
     return puestas
@@ -456,7 +489,7 @@ def _soporte_ok(it: Item, restric: Restric, est: _Estado, gx: int, gy: int, cx: 
     apoya = np.abs(hm - z) <= EPS
     cnt = hm.size
     onn = int(apoya.sum())
-    if cnt == 0 or onn / cnt < SOPORTE_MIN:
+    if cnt == 0 or onn / cnt < (restric.soporteMin or SOPORTE_MIN):
         return False
     if restric.usaApilable and not bool(est.sopTop[gx:gx + cx, gy:gy + cy][apoya].all()):
         return False
@@ -465,9 +498,10 @@ def _soporte_ok(it: Item, restric: Restric, est: _Estado, gx: int, gy: int, cx: 
         if it.peso > min_peso + 1e-6:
             return False
     # lo de arriba no puede tener más base que lo de abajo: ni más largo ni más ancho que el producto que lo sostiene
-    if (oL if oL is not None else it.L) > float(est.baseL[gx:gx + cx, gy:gy + cy][apoya].min()) + TOL_BASE:
+    tol = restric.sobresale if restric.sobresale >= 0 else TOL_BASE
+    if (oL if oL is not None else it.L) > float(est.baseL[gx:gx + cx, gy:gy + cy][apoya].min()) + tol:
         return False
-    if (oW if oW is not None else it.w) > float(est.baseW[gx:gx + cx, gy:gy + cy][apoya].min()) + TOL_BASE:
+    if (oW if oW is not None else it.w) > float(est.baseW[gx:gx + cx, gy:gy + cy][apoya].min()) + tol:
         return False
     return True
 
@@ -624,7 +658,7 @@ def _mejor_en_franja(it: Item, ch: float, restric: Restric, est: _Estado,
         base_w = est.baseW[a:b + cx - 1]
         for z in alturas:
             apoya = hm >= z - EPS                 # z es el máximo de la ventana
-            bien = (_suma_ventana(apoya, cx, cy) / cnt) >= SOPORTE_MIN
+            bien = (_suma_ventana(apoya, cx, cy) / cnt) >= (restric.soporteMin or SOPORTE_MIN)
             # Cada restriccion solo descarta posiciones si existe alguna celda de apoyo que la
             # viole; si no hay ninguna, la suma por ventana es cero en toda la grilla y se omite.
             if restric.usaApilable:
@@ -635,10 +669,15 @@ def _mejor_en_franja(it: Item, ch: float, restric: Restric, est: _Estado,
                 liviano = apoya & (peso < it.peso - 1e-6)
                 if liviano.any():
                     bien &= _suma_ventana(liviano, cx, cy) == 0
-            chica = apoya & ((base_l < it.L - TOL_BASE) | (base_w < it.w - TOL_BASE))       # base menor que la de lo que va encima
+            tol = restric.sobresale if restric.sobresale >= 0 else TOL_BASE
+            chica = apoya & ((base_l < it.L - tol) | (base_w < it.w - tol))       # base menor que la de lo que va encima
             if chica.any():
                 bien &= _suma_ventana(chica, cx, cy) == 0
             valido |= ok & (sub == z) & bien
+    if est.lane_fin is not None:                  # por zonas: nada de la zona en curso delante de lo ya cargado de otras zonas (en su carril)
+        req = _max_ventana(est.lane_fin[None, :], cy, 1)[0]                    # el mayor fin de zonas anteriores bajo el ancho de la caja
+        gxs0 = a + np.arange(valido.shape[0])[:, None]
+        valido = valido & ((gxs0 + cx) >= req[None, :valido.shape[1]])
     if not valido.any():
         return None
     if capas:

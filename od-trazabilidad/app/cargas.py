@@ -196,11 +196,12 @@ def cruzar_codigo(sku: str, homologacion: dict | None, conocidos: set[str] | Non
 
 def leer_carga(contenido: bytes, nombre: str, conocidos: set[str] | None = None,
                obligatorios: tuple = ("sku", "unidades"), hojas_preferidas=("carga", "predistribuido"),
-               orden_plantilla: tuple = tuple(ENCABEZADO_PLANTILLA), homologacion: dict | None = None, con_zona: bool = False) -> Lectura:
+               orden_plantilla: tuple = tuple(ENCABEZADO_PLANTILLA), homologacion: dict | None = None, con_zona: bool = False,
+               por_fila: bool = False) -> Lectura:
     """Lee una carga desde un archivo de cualquier cliente. `conocidos`: SKU (en minúsculas) de la
     Base de Medidas, para elegir entre varias columnas de código. `homologacion`: código del cliente (minúsculas) ->
     código Electrolux (maestra de homologación): lo que no es un producto conocido se cruza con ella.
-    Con `con_zona` lee también la columna Zona (VeV) y no suma entre zonas. Lanza ValueError si no se puede."""
+    Con `con_zona` lee también la columna Zona (VeV) y no suma entre zonas. Con `por_fila` cada fila del archivo es una línea (una entrega): no se suman. Lanza ValueError si no se puede."""
     hojas = _hojas(contenido, nombre)
     hoja = _elegir_hoja(hojas, hojas_preferidas)
     if hoja is None or not any(any(not _vacio(x) for x in f) for f in hoja[1]):
@@ -316,7 +317,7 @@ def leer_carga(contenido: bytes, nombre: str, conocidos: set[str] | None = None,
             else:
                 grupo = int(g)
         zona = norm_zona(celda(f, j_zona)) if j_zona is not None else ""
-        clave = (suc, sku.lower(), grupo, zona)
+        clave = (suc, sku.lower(), grupo, zona, n if por_fila else 0)
         if clave in suma:
             suma[clave].qty += qty
         else:

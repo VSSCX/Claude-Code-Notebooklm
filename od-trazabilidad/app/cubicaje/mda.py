@@ -10,7 +10,7 @@ Salida equivalente a 03_PedidoCubicado, más las colocaciones para el visor 3D.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .core import Box, Item, Placement, Restric
 from .datos import Dims, get_dims_for
@@ -42,11 +42,18 @@ def clave_zona(z: str) -> tuple:
     return (0, int(m.group(1)), m.group(2).upper()) if m else (1, 0, str(z).upper())
 
 
+# El cliente descarga Z1, Z2, Z4, Z4P y Z3, en ese orden (la Z1 primero, por eso va en la cola, junto a las puertas). Se carga al revés: la Z3 primero,
+# al fondo, junto a la cabina. Las zonas que no estén en esa lista se cargan antes (al fondo) en su orden natural.
+DESCARGA_ZONAS = ("Z1", "Z2", "Z4", "Z4P", "Z3")
+
+
 def orden_de_zonas(zonas, orden: list[str] | None = None) -> list[str]:
-    """Las zonas que hay, en el orden en que se cargan (la primera va al fondo): primero las que indica `orden`, el resto en orden natural."""
+    """Las zonas que hay, en el orden en que se cargan (la primera va al fondo): primero las que indica `orden`; el resto, el del cliente."""
     vistas = [z for z in dict.fromkeys(str(z or "").strip().upper() for z in zonas) if z]
     pedido = [z for z in dict.fromkeys(str(z or "").strip().upper() for z in (orden or [])) if z in vistas]
-    return pedido + sorted((z for z in vistas if z not in pedido), key=clave_zona)
+    resto = [z for z in vistas if z not in pedido]
+    otras = sorted((z for z in resto if z not in DESCARGA_ZONAS), key=clave_zona)
+    return pedido + otras + [z for z in reversed(DESCARGA_ZONAS) if z in resto]
 
 
 @dataclass
@@ -108,6 +115,7 @@ class Resultado:
     pallets: list = field(default_factory=list)      # geometría de los pallets para el visor
     por_caja: dict = field(default_factory=dict)     # código de caja master -> unidades que trae cada caja (el visor y los ajustes a mano lo usan)
     grupos: list = field(default_factory=list)       # VeV con varios grupos: dónde quedó cada uno (o por qué no cupo)
+    equipos: list = field(default_factory=list)      # VeV por zonas: cada camión («equipo») con sus zonas y las filas de la plantilla que lleva
 
     @property
     def unidades(self) -> int:
@@ -136,6 +144,15 @@ VEV_HOLGURA_REL = 0.25        # o este porcentaje del largo mínimo, si es mayor
 # Con zonas el camión importa más que el orden fino de los bloques: se elige el más corto salvo una holgura chica
 VEV_HOLGURA_ZONAS_CM = 10
 VEV_HOLGURA_ZONAS_REL = 0.01
+
+
+def restricciones_zonas() -> Restric:
+    """VeV por zonas: el acomodo del cubicador manual (cada producto donde encuentra espacio, denso), una zona tras otra."""
+    r = restricciones_mda(False)
+    r.pisoPorZona = True
+    r.soporteMin = 0.7        # el peoneta monta una caja sobre otra aunque no la cubra entera: basta con que apoye en el 70 % de su base
+    r.sobresale = 15.0        # y puede sobresalir hasta 15 cm de lo que tiene debajo (el visor avisa si algo queda con poco apoyo)
+    return r
 
 
 def restricciones_vev(ventana: int, ventana_zona: int = -1) -> Restric:
@@ -341,8 +358,205 @@ def cascada_vev_grupos(items: list[Item], lineas_kit, cache, boxes, placed: list
     return len(camiones), cont_box, avisos, sin_medidas, info
 
 
+VENTANAS_PRUEBA = (3, 8, 14)        # ventanas con las que el planificador de zonas prueba si algo cabe en un camión
+MAX_ZONAS_EXACTO = 12               # hasta aquí se prueban todas las combinaciones de zonas; con más se arma primero-que-cabe
+
+
+def cascada_vev_zonas(posiciones: list[Posicion], lineas_kit, cache: dict[str, Dims], boxes: list[Box], placed: list[Placement],
+                      orden_zonas: list[str] | None = None, pasa_filtro=None):
+    """VeV por equipos: las zonas son bloques que NO se parten; el juego es qué zonas pueden ir juntas en un camión.
+
+    Se averigua, con el mismo motor que arma el camión, qué combinaciones de zonas caben en un camión y se elige el reparto de zonas en
+    la menor cantidad de camiones (a igual cantidad, el que junta zonas más cercanas en el orden y usa menos largo). Cada camión es un equipo:
+    después se crea un grupo con todas sus entregas. Cada fila de la plantilla es una entrega. Una zona que no cabe ni sola en un camión no
+    se carga (no se parte): se avisa cuántos camiones necesitaría.
+    Devuelve (camiones, caja de cada uno, avisos, SKU sin medidas, equipos, filas sin cargar); `equipos` incluye también, con `cabe=False`,
+    las zonas que no caben solas."""
+    from . import core as _core
+    # Probar muchas combinaciones de zonas con la grilla fina (1 cm) tarda medio minuto con una plantilla de 500 filas: el planificador trabaja con
+    # celdas de 2 cm (las cajas se redondean hacia arriba, así que nunca se superponen) y el ajuste fino en centímetros exactos lo hace después
+    # `compactar_vev`.
+    celda_antes = _core.CELL
+    _core.usar_celda(max(celda_antes, 2.0))
+    try:
+        return _cascada_vev_zonas(posiciones, lineas_kit, cache, boxes, placed, orden_zonas, pasa_filtro)
+    finally:
+        _core.usar_celda(celda_antes)
+
+
+def _cascada_vev_zonas(posiciones, lineas_kit, cache, boxes, placed, orden_zonas, pasa_filtro):
+    import copy
+
+    from .core import cascada
+    from .kits import LineaKit, _dims_de
+    caja = boxes[-1]                                           # el VeV usa un solo tipo de camión (el elegido)
+    avisos: list[str] = []
+    sin_medidas: list[str] = []
+    filas: list = []
+    for f in list(posiciones) + list(lineas_kit):
+        if isinstance(f, LineaKit):
+            _d, faltan = _dims_de(f, cache)
+            if faltan:
+                sin_medidas += [c for c in faltan if c not in sin_medidas]
+                aviso = f"Kit {f.kit.sku} sin cubicar: faltan las medidas de {', '.join(faltan)}."
+                if aviso not in avisos:
+                    avisos.append(aviso)
+                continue
+        elif get_dims_for(cache, str(f.sku).strip()) is None:
+            if str(f.sku).strip() not in sin_medidas:
+                sin_medidas.append(str(f.sku).strip())
+            continue
+        filas.append(f)
+
+    def volumen(f) -> float:
+        if isinstance(f, LineaKit):
+            return sum(d.L * d.w * d.h * q for (_c, q), d in zip(f.kit.componentes, _dims_de(f, cache)[0])) * f.qty
+        d = get_dims_for(cache, str(f.sku).strip())
+        return d.L * d.w * d.h * (clng(f.carga) if isinstance(f.carga, (int, float)) else 0)
+
+    def armar(rows, ped: str, estrategia: int = 0):
+        """Items de estas filas. Un kit se carga como las cajas de sus componentes (cada una en su zona)."""
+        pos = [replace(r, pedido=ped) for r in rows if isinstance(r, Posicion)]
+        for r in rows:
+            if isinstance(r, LineaKit):
+                pos += [Posicion(sku=c, desc=f"{r.kit.desc or r.kit.sku} · componente de {r.kit.sku}", carga=q * r.qty, pedido=ped, fila=r.fila,
+                                 zona=r.zona) for c, q in r.kit.componentes]
+        return construir_items(pos, [ped], cache, pasa_filtro, orden_zonas, estrategia)[0], []
+
+    def acomodar(rows, ped: str, todas: bool = True):
+        """Acomoda estas filas en un camión, probando cada orden de carga y quedándose con el que deja menos camiones y menos largo.
+        Con `todas=False` se detiene en el primero que las deja a todas en un solo camión. Devuelve (camiones, items, colocaciones)."""
+        mejor = None
+        for e in range(len(ORDENES_ZONA)):
+            its, pl = copy.deepcopy(armar(rows, ped, e)[0]), []
+            n, _cb = cascada(its, [caja], restricciones_zonas(), pl)
+            clave = (n, sum(i.qty for i in its), max((p.x + p.oL for p in pl), default=0.0))
+            if mejor is None or clave < mejor[0]:
+                mejor = (clave, n, its, pl)
+            if not todas and clave[0] <= 1 and clave[1] == 0:
+                break
+        return mejor[1], mejor[2], mejor[3]
+
+    vol_caja = caja.L * caja.w * caja.h
+
+    def prueba(rows) -> float | None:
+        """Largo que ocupa en un camión si todas las filas caben (con alguna de las ventanas de acomodo); None si no caben."""
+        if sum(volumen(r) for r in rows) > vol_caja:             # ni siquiera por volumen: sin gastar el motor
+            return None
+        n, its, pl = acomodar(rows, "_", todas=False)
+        if n <= 1 and not any(i.qty > 0 for i in its):
+            return max((p.x + p.oL for p in pl), default=0.0)
+        return None
+
+    zonas = orden_de_zonas([f.zona for f in filas], orden_zonas)
+    if any(not f.zona for f in filas):
+        zonas.append("")                                       # lo que vino sin zona va al final
+    por_zona = {z: sorted((f for f in filas if f.zona == z), key=lambda f: f.fila) for z in zonas}
+    zonas = [z for z in zonas if por_zona[z]]
+
+    # 1) las zonas que caben solas en un camión (una zona no se parte)
+    largo_solas: dict[int, float] = {}
+    equipos: list[dict] = []
+    no_ubicadas: list = []
+    for i, z in enumerate(zonas):
+        l = prueba(por_zona[z])
+        if l is None:
+            n, its, pl = acomodar(por_zona[z], "_", todas=False)
+            nombre = f"Zona {z}" if z else "Filas sin zona"
+            equipos.append({"grupo": nombre, "zona": z, "cabe": False, "camiones_necesarios": max(n, 2), "entregas": len(por_zona[z]),
+                            "unidades": sum(int(r.carga if isinstance(r, Posicion) else r.qty) for r in por_zona[z]), "productos": 0, "zonas": [z]})
+            no_ubicadas += por_zona[z]
+        else:
+            largo_solas[i] = l
+    utiles = [i for i in range(len(zonas)) if i in largo_solas]
+
+    # 2) qué combinaciones de zonas caben juntas, y el reparto en la menor cantidad de camiones
+    def filas_de(mask: int) -> list:
+        return [f for j, i in enumerate(utiles) if mask >> j & 1 for f in por_zona[zonas[i]]]
+
+    m = len(utiles)
+    repartos: list[int] = []
+    if m <= MAX_ZONAS_EXACTO:
+        largo: dict[int, float] = {1 << j: largo_solas[i] for j, i in enumerate(utiles)}
+        for mask in sorted(range(1, 1 << m), key=lambda x: bin(x).count("1")):
+            if bin(mask).count("1") == 1:
+                continue
+            if any((mask ^ (1 << j)) not in largo for j in range(m) if mask >> j & 1):
+                continue                                       # si le falta alguna de sus partes, tampoco cabe junta
+            l = prueba(filas_de(mask))
+            if l is not None:
+                largo[mask] = l
+
+        def dispersion(mask: int) -> int:
+            idx = [utiles[j] for j in range(m) if mask >> j & 1]
+            return max(idx) - min(idx)
+        mejor: list = [None] * (1 << m)
+        mejor[0] = (0, 0, 0.0, [])
+        for mask in range(1, 1 << m):
+            bajo = mask & -mask
+            sub = mask
+            while sub:
+                if sub & bajo and sub in largo and mejor[mask ^ sub] is not None:
+                    previo = mejor[mask ^ sub]
+                    cand = (previo[0] + 1, previo[1] + dispersion(sub), previo[2] + largo[sub], previo[3] + [sub])
+                    if mejor[mask] is None or cand[:3] < mejor[mask][:3]:
+                        mejor[mask] = cand
+                sub = (sub - 1) & mask
+        repartos = mejor[(1 << m) - 1][3] if m else []
+    else:                                                      # demasiadas zonas para probar todas las combinaciones: primero que cabe, en orden
+        pendientes = list(range(m))
+        while pendientes:
+            mask = 0
+            for j in list(pendientes):
+                if prueba(filas_de(mask | 1 << j)) is not None:
+                    mask |= 1 << j
+                    pendientes.remove(j)
+            repartos.append(mask)
+        avisos.append("Hay muchas zonas: se juntaron en orden, la primera que cabe; puede que exista un reparto con menos camiones.")
+    repartos.sort(key=lambda mask: min(utiles[j] for j in range(m) if mask >> j & 1))      # el equipo 1 lleva la primera zona
+
+    # 3) cada reparto es un equipo: se arma su camión
+    cont_box = [0]
+    n_cont = 0
+    for i, mask in enumerate(repartos, start=1):
+        rows = filas_de(mask)
+        con = [zonas[utiles[j]] for j in range(m) if mask >> j & 1]
+        ped = f"Equipo {i}"
+        n, items, pl = acomodar(rows, ped)                      # el orden de carga que deja el camión más compacto
+        cb = [0] + [len(boxes) - 1] * n
+        compactar_vev(pl)                                       # las cajas quedan pegadas, sin cruzar el piso de su zona
+        for p in pl:
+            p.container += n_cont
+        placed.extend(pl)
+        cont_box.extend(cb[1:])
+        camiones = list(range(n_cont + 1, n_cont + n + 1))
+        n_cont += n
+        largo_eq = max((p.x + p.oL for p in pl), default=0.0)
+        equipos.append({"grupo": ped, "equipo": i, "cabe": True, "camion": camiones[0] if camiones else 0, "camiones": camiones,
+                        "zonas": con, "zonas_txt": " + ".join(z or "sin zona" for z in con),
+                        "filas": sorted(r.fila for r in rows), "entregas": len(rows),
+                        "unidades": sum(p.n for p in pl), "productos": len({p.cod for p in pl}), "desde": 0.0, "hasta": round(largo_eq, 1)})
+        for it in items:
+            if it.qty > 0:
+                no_ubicadas.append(Posicion(sku=it.cod, desc=it.desc, carga=it.qty, pedido=ped, fila=it.fila, zona=it.zona))
+    equipos.sort(key=lambda e: (not e["cabe"], e.get("equipo", 0)))
+    if no_ubicadas and not any(not e["cabe"] for e in equipos):
+        avisos.append(f"{len(no_ubicadas)} entrega(s) no se alcanzaron a cargar.")
+    return n_cont, cont_box, avisos, sin_medidas, equipos, no_ubicadas
+
+
+# Cómo se ordenan los productos DENTRO de una zona antes de cargarlos (el peoneta empieza por lo grande). Se prueban todas y se queda la que
+# deja la carga más corta: según los productos, unas dejan menos huecos que otras.
+ORDENES_ZONA = (
+    lambda i: (-(i.L * i.w * i.h), i.cod, i.fila),                                  # volumen
+    lambda i: (-max(i.L, i.w), -min(i.L, i.w), -i.h, i.cod, i.fila),                # lado más largo
+    lambda i: (-(i.L * i.w), -i.h, i.cod, i.fila),                                  # huella
+    lambda i: (-i.h, -(i.L * i.w), i.cod, i.fila),                                  # altura
+)
+
+
 def construir_items(posiciones: list[Posicion], pedidos: list[str], cache: dict[str, Dims],
-                    pasa_filtro=None, orden_zonas: list[str] | None = None) -> tuple[list[Item], list[str], list[str], list[str]]:
+                    pasa_filtro=None, orden_zonas: list[str] | None = None, estrategia: int = 0) -> tuple[list[Item], list[str], list[str], list[str]]:
     """Lee 02_Posiciones pedido por pedido y ordena por volumen DESC dentro de cada pedido. Si el pedido (grupo) trae zonas, se carga zona por
     zona en el orden de `orden_zonas` (la primera al fondo) y por volumen dentro de cada zona; lo que no tiene zona va al final."""
     items: list[Item] = []
@@ -388,7 +602,15 @@ def construir_items(posiciones: list[Posicion], pedidos: list[str], cache: dict[
         zonas = orden_de_zonas([i.zona for i in bloque], orden_zonas)
         if zonas:                                      # el grupo trabaja por zonas: una zona tras otra (orden estable: el volumen manda dentro de cada una)
             rango = {z: n for n, z in enumerate(zonas)}
-            bloque.sort(key=lambda i: rango.get(i.zona, len(zonas)))
+            orden = ORDENES_ZONA[estrategia % len(ORDENES_ZONA)]
+            bloque.sort(key=lambda i: (rango.get(i.zona, len(zonas)), orden(i)))
+            fusion: list[Item] = []                    # las filas de un mismo producto y zona (una por entrega) se juntan en un solo bloque
+            for i in bloque:
+                if fusion and fusion[-1].cod == i.cod and fusion[-1].ped == i.ped:
+                    fusion[-1].qty += i.qty
+                else:
+                    fusion.append(i)
+            bloque = fusion
         items[desde:] = bloque
 
     for p in posiciones:                       # SKUs cuyo pedido no está en la lista
@@ -467,9 +689,25 @@ def cubicaje_mda(posiciones: list[Posicion], pedidos: list[str], cache: dict[str
         return res
 
     placed: list[Placement] = []
+    equipos_vev: list[dict] = []
     if vev:
         grupos = [g for g in pedidos if any(i.ped == g for i in items) or any(ln.pedido == g for ln in lineas_kit)]
-        if len(grupos) > 1:
+        if len(grupos) <= 1 and (any(i.zona for i in items) or any(ln.zona for ln in lineas_kit)):
+            # VeV por zonas: se llena cada camión con las zonas que caben, y cada camión es un equipo (un grupo en SAP)
+            n_cont, cont_box, av_kit, sm_kit, equipos_vev, sobran = cascada_vev_zonas(
+                posiciones, lineas_kit, cache, boxes, placed, orden_zonas, pasa_filtro)
+            res.equipos = [e for e in equipos_vev if e.get("cabe")]
+            res.grupos = equipos_vev
+            res.avisos.append("VeV por zonas: cada zona es un bloque que no se parte; se juntan las zonas que caben en un mismo camión usando "
+                              "los menos camiones posibles, y lo que va en un camión es un equipo (un grupo).")
+            pedidos = [e["grupo"] for e in equipos_vev if e.get("cabe")]
+            items = []                                        # lo que no se pudo cargar viaja en `sobran`
+            if sobran:
+                for s in sobran:
+                    nombre = s.sku if isinstance(s, Posicion) else s.kit.sku
+                    clave = f"{nombre} ({s.zona})" if s.zona else nombre
+                    res.sin_ubicar[clave] = res.sin_ubicar.get(clave, 0) + int(s.carga if isinstance(s, Posicion) else s.qty)
+        elif len(grupos) > 1:
             n_cont, cont_box, av_kit, sm_kit, res.grupos = cascada_vev_grupos(items, lineas_kit, cache, boxes, placed, grupos)
             res.avisos.append("VeV por grupos: cada grupo va completo en un camión, sin mezclar productos con otro grupo; dentro de cada grupo, "
                               "cada producto va junto en un bloque.")
