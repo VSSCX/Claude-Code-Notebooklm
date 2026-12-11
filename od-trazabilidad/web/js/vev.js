@@ -245,6 +245,7 @@ function vevEquipos(d, ocupPorCam){
   return `<section class="vev-orden vev-asigna" aria-label="Equipos">
     <div class="carga-det-h"><h3>Equipos</h3><span class="small muted">Cada zona va entera en un solo camión; se juntan las zonas que caben juntas, con los menos camiones posibles. Cada equipo será un grupo.</span></div>
     ${alerta}
+    ${d.ajustado && eq.length ? '<p class="small muted">Moviste cajas a mano en el 3D: los equipos y las entregas de cada uno siguen siendo los del cálculo.</p>' : ''}
     ${eq.length ? `<ol class="vev-asig">${eq.map(e => `<li><b>Equipo ${e.equipo}</b><span class="vev-asig-z">${(e.zonas || []).map(z => vevZonaTag(z)).join(' ')}<span class="small muted num">${fmt(e.entregas)} entregas · ${fmt(e.unidades)} un.</span></span>
       <span class="num small">${(e.camiones || []).map(c => `Camión ${c}${ocupPorCam[c] != null ? ` · ${pctCub(ocupPorCam[c])}` : ''}`).join(' y ')}</span></li>`).join('')}</ol>` : ''}
   </section>`;

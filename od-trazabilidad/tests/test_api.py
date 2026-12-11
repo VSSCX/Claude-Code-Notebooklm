@@ -2633,3 +2633,22 @@ def test_vev_por_equipos_cada_fila_de_la_plantilla_queda_en_un_equipo_y_se_baja_
     filas_x = list(wb["Entregas por equipo"].iter_rows(min_row=2, values_only=True))
     assert len(filas_x) == 10 and all(f[0].startswith("Equipo ") and f[6] == "plantilla.xlsx" for f in filas_x)
     assert {f[5] for f in filas_x} == set(range(2, 12)) and wb["Equipos"].max_row == 1 + len(d["equipos"])
+
+
+def test_vev_por_equipos_se_puede_ajustar_a_mano_en_el_3d_y_conserva_zonas_y_equipos(c, tmp_path):
+    import json
+    skus = _medidas_vev(c, tmp_path)
+    lineas = [{"sku": skus[i % 6], "qty": 2, "zona": z, "fila": 2 + i} for i, z in enumerate(["Z1"] * 4 + ["Z2"] * 4)]
+    d = c.post("/api/cubicaje-vev", json={"lineas": lineas, "vista": "rampla"}).json()
+    assert d["equipos"] and d["unidades"] == 16
+    visor = json.loads(d["visor_json"])
+    cam = visor["camiones"][0]
+    quitada = cam["cajas"].pop()                                  # el analista quita una caja y corre otra
+    cam["cajas"][0]["x"] = round(cam["cajas"][0]["x"] + 5, 1)
+    r = c.post("/api/cubicaje-vev/ajustes", json={"visor": json.dumps(visor)})
+    assert r.status_code == 200, r.text
+    a = r.json()
+    assert a["ajustado"] and a["unidades"] == 15
+    assert {f["zona"] for f in a["filas"]} >= {quitada["zona"]} and all("zona" in f for f in a["filas"])
+    assert [e["grupo"] for e in a["equipos"]] == [e["grupo"] for e in d["equipos"]]      # los equipos siguen: son lo que sugirió el cálculo
+    assert a["orden_carga"] and all(f["zona"] for f in a["orden_carga"])
