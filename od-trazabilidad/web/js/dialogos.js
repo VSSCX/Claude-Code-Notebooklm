@@ -700,20 +700,25 @@ document.addEventListener('click', ev => {
       const ta = document.querySelector('[data-predist]');
       if (p && ta) guardarPredist(p.pedido, ta.value); break; }
     case 'cubicar': { const p = Store.get('pedidos', UI.sel);
-      if (p) cubicar(p.pedido, opcionesCub(UI.cubicaje[p.pedido] || {})); break; }
+      if (p) cubicar(p.pedido, opcionesCub(UI.cubicaje[p.pedido] || {}, p.pedido)); break; }
     case 'actualizarBases': actualizarBases(); break;
     case 'cubVolver': pedirCalculo(true); break;
     case 'vevVolver': vevPedirCalculo(true); break;
     case 'volverSugerencia': { const p = Store.get('pedidos', UI.sel);
-      if (p) cubicar(p.pedido, opcionesCub(UI.cubicaje[p.pedido] || {})); break; }
+      if (p) cubicar(p.pedido, opcionesCub(UI.cubicaje[p.pedido] || {}, p.pedido)); break; }
+    case 'cubVeh': { const p = Store.get('pedidos', UI.sel); if (!p) break;
+      const cb = UI.cubicaje[p.pedido] || {}, v = t.dataset.veh || '';
+      if (vehiculoDe(cb, p.pedido) === v) break;
+      UI.cubVeh[p.pedido] = v;                                                         // cambiar de vehículo recalcula al momento
+      cubicar(p.pedido, opcionesCub(cb, p.pedido)); break; }
     case 'cubMix': { const p = Store.get('pedidos', UI.sel); if (!p) break;
       const cb = UI.cubicaje[p.pedido] || {};
       UI.cubOpts.mix = !(UI.cubOpts.mix ?? cb.mezclar_pallets);                       // el marcador recalcula al momento
-      cubicar(p.pedido, opcionesCub(cb)); break; }
+      cubicar(p.pedido, opcionesCub(cb, p.pedido)); break; }
     case 'cubProducto': { const p = Store.get('pedidos', UI.sel); if (!p) break;
       const cb = UI.cubicaje[p.pedido] || {};
       UI.cubOpts.por_producto = !(UI.cubOpts.por_producto ?? cb.mda_por_producto);
-      cubicar(p.pedido, opcionesCub(cb)); break; }
+      cubicar(p.pedido, opcionesCub(cb, p.pedido)); break; }
     case 'conjProducto': { const o = UI.conjOpts = UI.conjOpts || {}; o.por_producto = !(o.por_producto ?? (UI.conjunto || {}).mda_por_producto); cubicarJuntos(); break; }
     case 'conjMix': { const o = UI.conjOpts = UI.conjOpts || {}; o.mix = !(o.mix ?? (UI.conjunto || {}).mezclar_pallets); cubicarJuntos(); break; }
     case 'analizarSap': analizarSap(); break;

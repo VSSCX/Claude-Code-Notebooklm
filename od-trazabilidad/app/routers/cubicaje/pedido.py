@@ -129,6 +129,12 @@ def _cubicar(numero, body: dict, s: Session):
     cfg = s.get(Config, "app")
     cfg_val = _json.loads(cfg.valor) if cfg else {}
     camiones_cfg = body.get("camiones") or cfg_val.get("camiones") or camiones_defecto(s)
+    # Vehículo: «recomendado» (lo de siempre: camiones de menor a mayor según la carga) o uno solo, por capacidad de transporte:
+    # «rampla» (ramplas) o «camion50» (camiones 50). Con uno elegido, la carga se reparte solo entre ese tipo.
+    vehiculo = str(body.get("vehiculo") or "").strip().lower()
+    vehiculo = vehiculo if vehiculo in ("rampla", "camion50") else ""
+    if vehiculo:
+        camiones_cfg = [list(camiones_vista(s)[vehiculo])]
     modo = str(body.get("modo") or an.get("modo_cubicaje") or "MDA").strip().upper()
     # Pedidos de clientes distintos (p. ej. regionales): se cubican juntos con las reglas de un cliente
     # (pallet, caja master, híbrido); por defecto el del primer pedido, o el que elija el analista.
@@ -178,7 +184,7 @@ def _cubicar(numero, body: dict, s: Session):
         raise HTTPException(422, str(e)) from e
 
     avisos_cli = _avisos_clientes(s, distintos, cliente) if multi else []
-    doc = {"pedido": numero if not multi else " + ".join(numeros), "cliente": cliente, "modo": r.modo,
+    doc = {"pedido": numero if not multi else " + ".join(numeros), "cliente": cliente, "modo": r.modo, "vehiculo": vehiculo,
            "suministro": suministro,
            "generado": _date.today().isoformat(),
            "conjunto": {"id": cid, "pedidos": numeros, "clientes": clientes_pedidos,

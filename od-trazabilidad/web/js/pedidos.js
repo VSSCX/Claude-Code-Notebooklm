@@ -195,7 +195,7 @@ function vistaConjunto(){
   const todosGrupos = camiones.flatMap(x => x.gruposCat);
   const porCrear = todosGrupos.filter(x => x.listo && !x.grupo);
   const modos = ['MDA', 'MDA PREDISTRIBUIDO', 'SDA STOCK', 'SDA PREDISTRIBUIDO'];
-  const o = UI.conjOpts = UI.conjOpts || {modo: d.modo, caja_master: d.caja_master || '', piso_pallet: d.piso_pallet || '', cliente: d.conjunto.reglas_de || ''};
+  const o = UI.conjOpts = UI.conjOpts || {modo: d.modo, caja_master: d.caja_master || '', piso_pallet: d.piso_pallet || '', cliente: d.conjunto.reglas_de || '', vehiculo: d.vehiculo || ''};
   const sel3 = (attr, opciones, valor) => `<select ${attr}>${opciones.map(x => `<option value="${esc(x.v)}" ${x.v === valor ? 'selected' : ''}>${esc(x.t)}</option>`).join('')}</select>`;
   const paso = (n, txt, hecho) => `<span class="cj-paso ${hecho ? 'ok' : ''}"><i>${hecho ? ICON.check : n}</i>${txt}</span>`;
   return `<div class="label" data-k="conjunto">
@@ -244,6 +244,7 @@ function vistaConjunto(){
     <label class="f">Caja master${sel3('data-conjcm', [{v: '', t: ''}, {v: 'CON CAJA MASTER', t: 'CON CAJA MASTER'}, {v: 'SIN CAJA MASTER', t: 'SIN CAJA MASTER'}], o.caja_master)}</label>
     ${/^FALABELLA$/i.test(o.cliente || d.conjunto.reglas_de || '') ? `<label class="f">Flujo Falabella${sel3('data-conjflujo', FLUJOS_FALA.map(([v, t]) => ({v, t})), o.flujo ?? (d.flujo || 'TRADIS'))}</label>` : ''}
     <label class="f">Piso / pallet${sel3('data-conjpiso', [{v: '', t: 'Default del modo'}, {v: 'PISO', t: 'PISO'}, {v: 'PALLET', t: 'PALLET'}], o.piso_pallet)}</label>
+    <label class="f">Vehículo${sel3('data-conjveh', VEHICULOS_CUB.map(([v, t]) => ({v, t})), o.vehiculo || '')}</label>
     ${(/SDA/.test(o.modo) || o.piso_pallet === 'PALLET') && !sinMezcla(o.cliente || d.conjunto.reglas_de) ? marcaMix(o.mix ?? d.mezclar_pallets, `data-act="conjMix" ${ents.length ? 'disabled' : ''}`)
       : o.modo === 'MDA' ? marcaProducto(o.por_producto ?? d.mda_por_producto, `data-act="conjProducto" ${ents.length ? 'disabled' : ''}`) : ''}
     <button class="btn" data-act="cubicarJuntos" ${ents.length ? 'disabled title="Ya hay entregas creadas: volver a cubicar cambiaría los camiones"' : ''}>Volver a cubicar juntos</button></div>`;
@@ -302,6 +303,7 @@ document.addEventListener('change', ev => {
   else if (el.matches('[data-conjcli]')){ (UI.conjOpts = UI.conjOpts || {}).cliente = el.value; }
   else if (el.matches('[data-conjcm]')){ (UI.conjOpts = UI.conjOpts || {}).caja_master = el.value; }
   else if (el.matches('[data-conjpiso]')){ (UI.conjOpts = UI.conjOpts || {}).piso_pallet = el.value; }
+  else if (el.matches('[data-conjveh]')){ (UI.conjOpts = UI.conjOpts || {}).vehiculo = el.value; }
   else if (el.matches('[data-conjflujo]')){ const o = UI.conjOpts = UI.conjOpts || {}; o.flujo = el.value; }
 });
 
@@ -609,9 +611,14 @@ function grupoHTML(g){
 /* ---- Cubicaje propio (port del cubicador del Excel) ---- */
 UI.cubicaje = {}; UI.verVisorCub = true; UI.autoCub = {}; UI.predist = {}; UI.verPredist = false;
 UI.cubOpts = {modo:'', caja_master:'', piso_pallet:''};   // lo que eligió el usuario, no se pierde al redibujar
+/* Vehículo de cada pedido: «» = el recomendado (camiones de menor a mayor según la carga), «rampla» o «camion50» = solo ese tipo (por capacidad de transporte) */
+UI.cubVeh = {};
+const VEHICULOS_CUB = [['', 'Recomendado', 'El sistema elige los camiones: de menor a mayor según la carga'],
+  ['rampla', 'Rampla 53', 'Todo en ramplas (las que hagan falta)'], ['camion50', 'Camión 50', 'Todo en camiones 50 (los que hagan falta)']];
+const vehiculoDe = (cb, pedido) => UI.cubVeh[pedido || (cb && cb.pedido)] ?? (cb && cb.vehiculo) ?? '';
 const modoElegido = cb => UI.cubOpts.modo || (cb && cb.modo) || 'MDA';
 /* Todo lo que el analista eligió para cubicar un pedido (lo elegido en pantalla manda sobre lo último calculado) */
-const opcionesCub = cb => ({modo: modoElegido(cb), caja_master: UI.cubOpts.caja_master, piso_pallet: UI.cubOpts.piso_pallet,
+const opcionesCub = (cb, pedido) => ({modo: modoElegido(cb), caja_master: UI.cubOpts.caja_master, piso_pallet: UI.cubOpts.piso_pallet, vehiculo: vehiculoDe(cb, pedido),
   mix: UI.cubOpts.mix ?? cb.mezclar_pallets, por_producto: UI.cubOpts.por_producto ?? cb.mda_por_producto, flujo: UI.cubOpts.flujo ?? cb.flujo});
 async function cargarPredist(pedido){
   try { UI.predist[pedido] = await api('GET', `/predistribuido/${encodeURIComponent(pedido)}`); }
@@ -751,6 +758,8 @@ function vistaCubicaje(p){
       <label class="f">Modo${sel3('data-cubmodo', modos.map(m => ({v:m, t:m})), modoElegido(cb))}</label>
       <label class="f">Caja master${sel3('data-cubcm', [{v:'', t:''}, {v:'CON CAJA MASTER', t:'CON CAJA MASTER'}, {v:'SIN CAJA MASTER', t:'SIN CAJA MASTER'}], UI.cubOpts.caja_master || cb.caja_master || '')}</label>
       <label class="f">Piso / pallet${sel3('data-cubh2', [{v:'', t:'Default del modo'}, {v:'PISO', t:'PISO'}, {v:'PALLET', t:'PALLET'}], UI.cubOpts.piso_pallet || cb.piso_pallet || '')}</label>
+      <div class="f" role="group" aria-label="Vehículo"><span>Vehículo</span><div class="seg sm">${VEHICULOS_CUB.map(([v, t, ayuda]) =>
+        `<button type="button" data-act="cubVeh" data-veh="${v}" aria-pressed="${vehiculoDe(cb, p.pedido) === v}" title="${esc(ayuda)}">${t}</button>`).join('')}</div></div>
       ${/^FALABELLA$/i.test(p.cliente || cb.cliente || '') ? `<label class="f">Flujo Falabella${sel3('data-cubflujo', FLUJOS_FALA.map(([v, t]) => ({v, t})), UI.cubOpts.flujo ?? (cb.flujo || 'TRADIS'))}</label>` : ''}
       ${(/SDA/.test(modoElegido(cb)) || (UI.cubOpts.piso_pallet || cb.piso_pallet) === 'PALLET') && !sinMezcla(p.cliente || cb.cliente) ? marcaMix(UI.cubOpts.mix ?? cb.mezclar_pallets, 'data-act="cubMix"')
         : modoElegido(cb) === 'MDA' ? marcaProducto(UI.cubOpts.por_producto ?? cb.mda_por_producto, 'data-act="cubProducto"') : ''}

@@ -1823,6 +1823,48 @@ def test_se_cubica_a_mano_un_kit_en_vev(c, tmp_path):
     assert sum(f["unidades"] for f in d["filas"]) == 6 * 3 + 2
 
 
+def test_cubicaje_de_un_pedido_con_el_vehiculo_elegido(c, monkeypatch, tmp_path):
+    from app.integrations import base_medidas, bases, sap
+    from app.config import settings
+    # análisis previo (la carga del cubicaje sale de ahí)
+    monkeypatch.setattr(sap, "leer_pedido", lambda p, pu, f: sap.Lectura(pedido=p, posiciones=[
+        sap.Posicion("900081624", 30, 30), sap.Posicion("900276671", 20, 20)]))
+    monkeypatch.setattr(sap, "zsd001_03", lambda *a, **kw: [])
+    monkeypatch.setattr(sap, "mmbe", lambda skus, avance=None: {})
+    monkeypatch.setattr(bases, "plan_sop", lambda g, fresco=False: {"900081624": {"plan": 500, "vendido": 0},
+                                                      "900276671": {"plan": 500, "vendido": 0}})
+    monkeypatch.setattr(bases, "disponibilidad", lambda fresco=False: {})
+    medidas = {"900081624": {"desc": "900081624 MDWMT16W", "max_camion": 90},
+               "900276671": {"desc": "900276671 COCINA FM5SSC", "max_camion": 80}}
+    monkeypatch.setattr(base_medidas, "medidas", lambda: medidas)
+    monkeypatch.setattr(base_medidas, "filas", lambda: [
+        ["900081624", "900081624 MDWMT16W", 1, 60, 65, 85, 38.5, "Y", "N", "N", 90, 4],
+        ["900276671", "900276671 COCINA FM5SSC", 1, 62, 66, 90, 40, "Y", "N", "N", 80, 3]])
+    import time
+    r = c.post("/api/analisis/4001", json={"puesto": "PN01", "cliente": "PARIS"})
+    tid = r.json()["id"]
+    for _ in range(100):
+        t = c.get(f"/api/acciones/trabajos/{tid}").json()
+        if t["estado"] != "en_curso":
+            break
+        time.sleep(0.05)
+    assert t["estado"] == "ok", t
+
+    plantilla = tmp_path / "Plantilla_Visor.html"
+    plantilla.write_text("<html>VISOR __CUBICAJE_JSON__</html>", encoding="utf-8")
+    object.__setattr__(settings, "plantilla_visor", str(plantilla))
+
+    tipos = lambda d: {x["tipo"] for x in d["camiones"]}
+    recomendado = c.post("/api/cubicaje/4001", json={}).json()
+    assert recomendado["vehiculo"] == "" and recomendado["unidades"] == 50
+    rampla = c.post("/api/cubicaje/4001", json={"vehiculo": "rampla"}).json()
+    assert rampla["vehiculo"] == "rampla" and tipos(rampla) == {"Rampla 53"} and rampla["unidades"] == 50
+    camion = c.post("/api/cubicaje/4001", json={"vehiculo": "camion50"}).json()
+    assert camion["vehiculo"] == "camion50" and tipos(camion) == {"Camion 50"} and camion["unidades"] == 50
+    assert c.get("/api/cubicaje/4001").json()["vehiculo"] == "camion50"            # lo elegido queda guardado con el cubicaje
+    assert c.post("/api/cubicaje/4001", json={"vehiculo": "otro"}).json()["vehiculo"] == ""
+
+
 def _productos_por_pallet_api(d):
     out = {}
     for f in d["filas04"]:
