@@ -1342,3 +1342,31 @@ def test_vev_equipos_las_cajas_de_una_zona_quedan_pegadas():
         # hacia el fondo y hacia la pared: toca algo o el borde
         toca_x = p.x < 0.1 or any(abs(q.x + q.oL - p.x) < 0.5 and q.y < p.y + p.oW - 0.1 and q.y + q.oW > p.y + 0.1 and q.z < p.z + p.n * p.oH and q.z + q.n * q.oH > p.z for q in ps)
         assert toca_x, f"hueco hacia el fondo delante de la caja en x={p.x}"
+
+
+def test_vev_equipos_una_caja_montada_sobre_otra_apoya_entera_y_nada_queda_flotando():
+    """Lo de arriba va completamente montado: ninguna caja sobresale de lo que la sostiene (solo se admite la rendija de 1-2 cm entre dos cajas de abajo)."""
+    import random
+
+    from app.cubicaje.core import Box
+    from app.cubicaje.datos import Dims
+    from app.cubicaje.mda import Posicion, _apoyo_exacto, cubicaje_mda
+    rnd = random.Random(9)
+    cache, pos = {}, []
+    for z in (1, 2):
+        for i in range(10):
+            sku = f"q{z}{i}"
+            cache[sku] = Dims(L=rnd.choice([40, 45, 50, 55, 60, 70]), w=rnd.choice([40, 50, 60, 75]), h=rnd.choice([25, 35, 45, 60, 85, 120]), apilable=True,
+                              inclinable=False, rotable=False, piezas=1, desc=sku, max_camion=0, max_pallet=0, peso=rnd.choice([10.0, 20.0, 40.0]))
+            for _ in range(rnd.randint(1, 3)):
+                pos.append(Posicion(sku=sku, desc=sku, carga=rnd.randint(1, 5), pedido="VeV", fila=len(pos) + 2, zona=f"Z{z}"))
+    res = cubicaje_mda(pos, ["VeV"], cache, [Box(tipo="Rampla", L=1540, w=245, h=235)], vev=True)
+    assert not res.sin_ubicar and res.placed
+    montadas = 0
+    for c in {p.container for p in res.placed}:
+        ps = [p for p in res.placed if p.container == c]
+        for p in ps:
+            if p.z > 0.5:
+                montadas += 1
+                assert _apoyo_exacto(ps, p) >= 0.97, f"{p.cod} en z={p.z} apoya solo el {_apoyo_exacto(ps, p):.0%} de su base"
+    assert montadas > 5           # el escenario sí monta cajas

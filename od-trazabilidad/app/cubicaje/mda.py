@@ -150,8 +150,7 @@ def restricciones_zonas() -> Restric:
     """VeV por zonas: el acomodo del cubicador manual (cada producto donde encuentra espacio, denso), una zona tras otra."""
     r = restricciones_mda(False)
     r.pisoPorZona = True
-    r.soporteMin = 0.7        # el peoneta monta una caja sobre otra aunque no la cubra entera: basta con que apoye en el 70 % de su base
-    r.sobresale = 15.0        # y puede sobresalir hasta 15 cm de lo que tiene debajo (el visor avisa si algo queda con poco apoyo)
+    r.soporteMin = 0.999      # una caja montada sobre otra va apoyada en toda su base: nada queda en el aire ni sobresale
     return r
 
 
@@ -213,7 +212,7 @@ def _mover_pegando(ps: list[Placement], p: Placement, eje: str) -> bool:
     if d < 0.05:
         return False
     if p.z > 0.5:
-        # una caja de arriba solo se corre mientras siga apoyada en lo mismo que la sostenía (al menos 97 % de su base)
+        # una caja de arriba solo se corre mientras siga apoyada en lo mismo que la sostenía (toda su base)
         antes = [r for r in ps if abs(_tope(r) - p.z) < 0.5 and _en_planta(r, p)]
         area = p.oL * p.oW
 
@@ -225,7 +224,7 @@ def _mover_pegando(ps: list[Placement], p: Placement, eje: str) -> bool:
                     m.x -= d
                 else:
                     m.y -= d
-            if apoyo() >= 0.97 and all(r in antes for r in ps if abs(_tope(r) - p.z) < 0.5 and _en_planta(r, p)):
+            if apoyo() >= 0.995 and all(r in antes for r in ps if abs(_tope(r) - p.z) < 0.5 and _en_planta(r, p)):
                 return True
             for m in grupo:
                 if eje == "x":
@@ -254,6 +253,67 @@ def compactar_vev(pl: list[Placement]) -> None:
                     cambio |= _mover_pegando(ps, p, eje)
             if not cambio:
                 break
+        afinar_apoyo(ps)
+
+
+def _apoyo_exacto(ps: list[Placement], p: Placement, x: float | None = None, y: float | None = None) -> float:
+    """Fracción de la base de `p` (en centímetros exactos) que descansa sobre lo que tiene debajo; 1 si va en el piso."""
+    if p.z < 0.5:
+        return 1.0
+    px, py = (p.x if x is None else x), (p.y if y is None else y)
+    area = p.oL * p.oW
+    suma = 0.0
+    for q in ps:
+        if q is p or abs(_tope(q) - p.z) > 0.5:
+            continue
+        w = min(px + p.oL, q.x + q.oL) - max(px, q.x)
+        h = min(py + p.oW, q.y + q.oW) - max(py, q.y)
+        if w > 0 and h > 0:
+            suma += w * h
+    return suma / area if area > 0 else 1.0
+
+
+def afinar_apoyo(ps: list[Placement]) -> None:
+    """Una caja montada sobre otra tiene que apoyar entera. La grilla del cálculo redondea las cajas hacia arriba y puede dejar una de arriba
+    corrida un par de centímetros de lo que la sostiene: aquí cada una se mueve esos centímetros (con lo que lleva encima) hasta quedar apoyada
+    en toda su base, siempre que ahí no choque con otra y respete su piso de zona."""
+    pasos = [d / 2 for d in range(-8, 9)]                                   # de -4 a 4 cm, de a medio centímetro
+    for _ in range(3):
+        cambio = False
+        for p in sorted(ps, key=lambda q: (q.z, q.x, q.y)):
+            if p.z < 0.5 or _apoyo_exacto(ps, p) >= 0.999:
+                continue
+            grupo = _grupo_que_se_mueve(ps, p)
+            if grupo is None:
+                continue
+            ids = {id(m) for m in grupo}
+            mejor = (_apoyo_exacto(ps, p), 0.0, 0.0)
+            for dx in pasos:
+                for dy in pasos:
+                    if (dx == 0 and dy == 0) or any(m.x + dx < max(m.x_piso, 0.0) - 1e-6 or m.y + dy < -1e-6 for m in grupo):
+                        continue
+                    libre = True
+                    for m in grupo:
+                        for b in ps:
+                            if id(b) in ids or not _solapan(m.z, _tope(m), b.z, _tope(b)):
+                                continue
+                            if _solapan(m.x + dx, m.x + dx + m.oL, b.x, b.x + b.oL) and _solapan(m.y + dy, m.y + dy + m.oW, b.y, b.y + b.oW):
+                                libre = False
+                                break
+                        if not libre:
+                            break
+                    if not libre:
+                        continue
+                    a = _apoyo_exacto(ps, p, p.x + dx, p.y + dy)
+                    if a > mejor[0] + 1e-6 or (abs(a - mejor[0]) < 1e-6 and a > _apoyo_exacto(ps, p) and abs(dx) + abs(dy) < abs(mejor[1]) + abs(mejor[2])):
+                        mejor = (a, dx, dy)
+            if mejor[0] > _apoyo_exacto(ps, p) + 1e-6:
+                for m in grupo:
+                    m.x = round(m.x + mejor[1], 2)
+                    m.y = round(m.y + mejor[2], 2)
+                cambio = True
+        if not cambio:
+            break
 
 
 def cascada_vev(items: list[Item], lineas_kit, cache, boxes, placed: list[Placement]):
