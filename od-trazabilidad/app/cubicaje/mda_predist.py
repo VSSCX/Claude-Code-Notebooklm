@@ -25,6 +25,7 @@ class FilaPredist:
     sku: str
     unidades: float
     por_bulto: int = 0
+    flujo: str = ""        # flujos distintos de una misma sucursal no se mezclan en un pallet
 
 
 def restricciones_mda_predist() -> Restric:

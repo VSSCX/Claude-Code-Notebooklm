@@ -50,6 +50,7 @@ class Bloque:
     peso: float
     pedido: str
     sucursal: str = ""        # modos predistribuidos
+    flujo: str = ""           # predistribuido: un pallet no mezcla flujos
     cap_pallet: int = 0       # cuántos caben en un pallet mono (SDA_CapMono)
     no_cabe: bool = False     # no entra en el pallet: va a piso
     volumen: float = 0.0
@@ -66,6 +67,7 @@ class Pallet:
     contenido: list[tuple[int, int]] = field(default_factory=list)
     frac: float = 0.0        # llenado 0..1 respecto de la capacidad mono de cada bloque
     sucursal: str = ""       # modos predistribuidos
+    flujo: str = ""          # predistribuido: flujo del pallet (los flujos no se mezclan)
     tipo: str = ""           # Mono-Suc | Mono-SKU | Mix
 
     @property
@@ -524,6 +526,8 @@ def validar_pallets(pallets: list[Pallet], bloques: list[Bloque], pal_L: float, 
                 continue
             if misma_sucursal and p.sucursal != bloques[bi].sucursal:
                 continue          # en predistribuido, el sobrante no cruza de sucursal
+            if getattr(p, "flujo", "") != getattr(bloques[bi], "flujo", ""):
+                continue          # ni de flujo
             if por_producto and any(bloques[b].cod != bloques[bi].cod for b, _ in p.contenido):
                 continue          # un producto por pallet: el sobrante no se mezcla con otro producto
             prueba = Pallet(contenido=[(b, n + qty if b == bi else n) for b, n in p.contenido],
@@ -544,6 +548,7 @@ def validar_pallets(pallets: list[Pallet], bloques: list[Bloque], pal_L: float, 
         if not colocado:
             nuevo = Pallet(contenido=[(bi, qty)], frac=qty / bloques[bi].cap_pallet,
                            sucursal=bloques[bi].sucursal if misma_sucursal else "",
+                           flujo=getattr(bloques[bi], "flujo", ""),
                            tipo="Mono-Suc" if misma_sucursal else ("Mono" if por_producto else ""))
             pallets.append(nuevo)
             items = _items_de_pallet(nuevo, bloques)

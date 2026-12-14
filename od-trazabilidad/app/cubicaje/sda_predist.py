@@ -72,6 +72,7 @@ def construir_bloques_predist(predist: list[FilaPredist], posiciones: list[Posic
         und = min(und, disponible)
         usado[sk] = usado.get(sk, 0) + und
         ped = pedido_de.get(sk) or f"_pre{i + 2}"
+        n_antes = len(bloques)
 
         dc = get_dims_for(cache, "C" + sk)
         por_bulto = getattr(f, "por_bulto", 0) or 0            # columna E del cliente
@@ -106,21 +107,29 @@ def construir_bloques_predist(predist: list[FilaPredist], posiciones: list[Posic
                                   L=d.L, w=d.w, h=d.h, apilable=d.apilable, rotable=False,
                                   peso=d.peso, pedido=ped))
             bloques[-1].sucursal = suc
+        for b in bloques[n_antes:]:
+            b.flujo = str(getattr(f, "flujo", "") or "").strip().upper()
     return bloques, sin_medidas, fuera_de_pedido
 
 
-def armar_pallets_por_sucursal(bloques: list[Bloque], hibrido: bool, mezclar: bool = True) -> tuple[list[Pallet], list, list]:
+def armar_pallets_por_sucursal(bloques: list[Bloque], hibrido: bool, mezclar: bool = True,
+                               flujos: list[str] | None = None) -> tuple[list[Pallet], list, list]:
     """Nivel 1 (mono-sucursal), nivel 2 (mono-SKU con los conchos) y nivel 3 (mix).
 
     Con mezclar=False solo existe el nivel 1: el pallet que queda casi vacío de una sucursal sigue siendo de esa sucursal
-    (no se junta con otras ni se vuelve mix)."""
-    sucursales = sorted({b.sucursal for b in bloques})
+    (no se junta con otras ni se vuelve mix).
+
+    Los flujos distintos (columna Flujo del reparto) nunca comparten pallet, ni siquiera dentro de la misma sucursal:
+    se arman primero los pallets del primer flujo, después los del siguiente."""
+    orden_flujos = list(flujos) if flujos else sorted({b.flujo for b in bloques})
+    rango = {f: i for i, f in enumerate(orden_flujos)}
+    grupos = sorted({(rango.get(b.flujo, len(rango)), b.sucursal, b.flujo) for b in bloques})
     pallets: list[Pallet] = []
     pool: list[list] = []            # [índice de bloque, unidades]
     piso: list[tuple[int, int]] = []
 
-    for suc in sucursales:
-        idx = [i for i, b in enumerate(bloques) if b.sucursal == suc]
+    for _r, suc, flujo in grupos:
+        idx = [i for i, b in enumerate(bloques) if b.sucursal == suc and b.flujo == flujo]
         idx.sort(key=lambda i: -bloques[i].volumen)          # volumen DESC dentro de la sucursal
         pal_ini = len(pallets)
         actual: Pallet | None = None
@@ -133,6 +142,7 @@ def armar_pallets_por_sucursal(bloques: list[Bloque], hibrido: bool, mezclar: bo
                 if actual is None:
                     actual = Pallet()
                     actual.sucursal = suc
+                    actual.flujo = flujo
                     actual.tipo = "Mono-Suc"
                     pallets.append(actual)
                 caben = vb_int((1.0 - actual.frac) * bloques[bi].cap_pallet + EPS_SDA)
@@ -171,15 +181,16 @@ def armar_pallets_por_sucursal(bloques: list[Bloque], hibrido: bool, mezclar: bo
         if q in procesados or pool[q][1] <= 0:
             continue
         bi0 = pool[q][0]
-        clave = (bloques[bi0].cod, bloques[bi0].tipo)
+        clave = (bloques[bi0].cod, bloques[bi0].tipo, bloques[bi0].flujo)
         cap = bloques[bi0].cap_pallet
         hermanos = [i for i in range(len(pool))
-                    if (bloques[pool[i][0]].cod, bloques[pool[i][0]].tipo) == clave]
+                    if (bloques[pool[i][0]].cod, bloques[pool[i][0]].tipo, bloques[pool[i][0]].flujo) == clave]
         total = sum(pool[i][1] for i in hermanos if pool[i][1] > 0)
         while total >= cap:
             nuevo = Pallet()
             nuevo.tipo = "Mono-SKU"
             nuevo.sucursal = "~"
+            nuevo.flujo = bloques[bi0].flujo
             falta = cap
             for i in hermanos:
                 if falta <= 0:
@@ -203,7 +214,7 @@ def armar_pallets_por_sucursal(bloques: list[Bloque], hibrido: bool, mezclar: bo
             colocado = False
             for pp in range(mix_desde, len(pallets)):
                 p = pallets[pp]
-                if p.k >= MAX_BLOQUES_PALLET_PD:
+                if p.k >= MAX_BLOQUES_PALLET_PD or p.flujo != bloques[bi].flujo:
                     continue
                 caben = vb_int((1.0 - p.frac) * bloques[bi].cap_pallet + EPS_SDA)
                 if caben <= 0:
@@ -219,6 +230,7 @@ def armar_pallets_por_sucursal(bloques: list[Bloque], hibrido: bool, mezclar: bo
                 nuevo = Pallet()
                 nuevo.tipo = "Mix"
                 nuevo.sucursal = "~"
+                nuevo.flujo = bloques[bi].flujo
                 m = min(pend, bloques[bi].cap_pallet)
                 nuevo.contenido.append((bi, m))
                 nuevo.frac = m / bloques[bi].cap_pallet
@@ -367,7 +379,10 @@ def cubicaje_sda_predistribuido(posiciones: list[Posicion], predist: list[FilaPr
     hibrido = es_cliente_hibrido(cliente) if hibrido is None else bool(hibrido)
     if hibrido:
         res.avisos.append(f"{cliente}: cliente híbrido, los conchos van a piso (sin pallets mix).")
-    pallets, _pool, piso = armar_pallets_por_sucursal(bloques, hibrido, mezclar)
+    flujos = list(dict.fromkeys(str(getattr(f, "flujo", "") or "").strip().upper() for f in predist))   # en el orden del archivo
+    flujos = [f for f in flujos if any(b.flujo == f for b in bloques)]
+    varios_flujos = len(flujos) > 1
+    pallets, _pool, piso = armar_pallets_por_sucursal(bloques, hibrido, mezclar, flujos)
     if tabla:
         pallets = [p for p in pallets if sum(n for _, n in p.contenido) > 0]
         placements = {i: grilla_simple(_items_de_pallet(p, bloques), pack_L, pack_W)
@@ -375,7 +390,7 @@ def cubicaje_sda_predistribuido(posiciones: list[Posicion], predist: list[FilaPr
     else:
         pallets, placements = validar_pallets(pallets, bloques, pack_L, pack_W, pal_H, restric,
                                               misma_sucursal=True)
-    if mezclar and not hibrido and not tabla:       # con Mix, las cajas que quedaron solas en un pallet se juntan entre sucursales
+    if mezclar and not hibrido and not tabla and not varios_flujos:       # con Mix, las cajas que quedaron solas en un pallet se juntan entre sucursales
         pallets, placements, ahorrados = consolidar_conchos(pallets, placements, bloques, pack_L, pack_W, pal_H, restric)
         if ahorrados > 0:
             res.avisos.append(f"Se juntaron en pallets compartidos las cajas que quedaban casi solas en su pallet "
@@ -393,7 +408,22 @@ def cubicaje_sda_predistribuido(posiciones: list[Posicion], predist: list[FilaPr
         res.avisos.append("SDA Predistribuido: sin pallets resultantes.")
         return res
     from .sda import ordenar_por_llenado
-    pallets, placements = ordenar_por_llenado(pallets, placements, bloques, pack_L * pack_W * pal_H)   # completos al fondo
+    vol_pal = pack_L * pack_W * pal_H
+    if varios_flujos:      # cada flujo va en su tramo del camión: el primero al fondo, el siguiente hacia la puerta
+        orden_p, plc_n = [], {}
+        for fl in flujos:
+            sel = [i for i, p in enumerate(pallets) if p.flujo == fl]
+            sub_p, sub_plc = ordenar_por_llenado([pallets[i] for i in sel], {k: placements.get(i, []) for k, i in enumerate(sel)},
+                                                 bloques, vol_pal)
+            for k, p in enumerate(sub_p):
+                plc_n[len(orden_p)] = sub_plc.get(k, [])
+                orden_p.append(p)
+        pallets, placements = orden_p, plc_n
+        res.avisos.append("Flujos separados, sin mezclar en pallets: " + " → ".join(
+            f"{fl or 'sin flujo'} ({sum(1 for p in pallets if p.flujo == fl)} pallets)" for fl in flujos)
+            + ". Se carga primero el primero (al fondo) y después el siguiente.")
+    else:
+        pallets, placements = ordenar_por_llenado(pallets, placements, bloques, vol_pal)   # completos al fondo
 
     vehiculos = asignar_vehiculos(len(pallets), pal_L, pal_W)
     colocados, filas04, geo = ubicar_pallets(pallets, placements, bloques, vehiculos, pal_L, pal_W,
@@ -408,7 +438,7 @@ def cubicaje_sda_predistribuido(posiciones: list[Posicion], predist: list[FilaPr
     res.por_caja = {"C" + b.cod: b.cm_por_caja for b in bloques if b.tipo == "Caja" and b.cm_por_caja > 1}
     res.filas04 = filas04 + piso_filas
     res.pallets = [{"numero": i + 1, "tipo": getattr(p, "tipo", "Mono-Suc"),
-                    "sucursal": getattr(p, "sucursal", ""),
+                    "sucursal": getattr(p, "sucursal", ""), "flujo": getattr(p, "flujo", ""),
                     "vehiculo": geo.get(i + 1, {}).get("veh", 0),
                     "x": geo.get(i + 1, {}).get("x", 0.0), "y": geo.get(i + 1, {}).get("y", 0.0),
                     "dl": pal_W, "dw": pal_L} for i, p in enumerate(pallets)]

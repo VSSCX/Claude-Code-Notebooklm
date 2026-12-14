@@ -1370,3 +1370,19 @@ def test_vev_equipos_una_caja_montada_sobre_otra_apoya_entera_y_nada_queda_flota
                 montadas += 1
                 assert _apoyo_exacto(ps, p) >= 0.97, f"{p.cod} en z={p.z} apoya solo el {_apoyo_exacto(ps, p):.0%} de su base"
     assert montadas > 5           # el escenario sí monta cajas
+
+
+def test_sda_predist_flujos_distintos_no_se_mezclan_en_un_pallet_y_el_primero_se_carga_antes():
+    """Misma sucursal con dos flujos: nunca comparten pallet, y el primer flujo queda al fondo del camión."""
+    pos = [Posicion("S135000785", "ASPIRADORA STK15", 30, "4001", 5), Posicion("900081624", "MDWMT16W", 8, "4001", 6)]
+    pre = [FilaPredist("SUC-01", "S135000785", 10, flujo="A"), FilaPredist("SUC-02", "S135000785", 20, flujo="A"),
+           FilaPredist("SUC-01", "900081624", 4, flujo="B"), FilaPredist("SUC-02", "900081624", 4, flujo="B")]
+    r = segmentar(_entrada_sda_pd(posiciones=pos, predistribuido=pre))
+    assert sum(f.unidades for f in r.filas04) == 38
+    skus = {}
+    for f in r.filas04:
+        skus.setdefault(f.pallet, set()).add(f.sku)
+    assert all(len(s) == 1 for s in skus.values())                       # ningún pallet mezcla los flujos
+    flujos = [p["flujo"] for p in sorted(r.pallets, key=lambda p: p["numero"])]
+    assert flujos == sorted(flujos)                                      # todos los A antes que los B
+    assert {"A", "B"} == set(flujos) and any("Flujos separados" in a for a in r.avisos)
