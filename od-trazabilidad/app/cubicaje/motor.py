@@ -33,6 +33,8 @@ class Entrada:
     piso_pallet: str = ""             # H2: "", PISO o PALLET
     calefones: set = field(default_factory=set)
     predistribuido: list[FilaPredist] = field(default_factory=list)
+    flujos_vehiculo_propio: bool = False      # predistribuido: cada flujo va en sus propios camiones
+    mezclar_flujos: list[str] | None = None   # flujos donde se juntan las cajas sueltas de varias sucursales
     pallet: tuple | None = None          # (largo, ancho, alto) del pallet del cliente
     hibrido: bool | None = None          # regla del cliente; None = se deduce del nombre
     orientacion_pallet: str = "largo"    # largo (como EasyCargo) | excel (como el VBA)
@@ -102,7 +104,8 @@ def _ejecutar_modo(modo: str, e: Entrada, pasa_filtro, cam_offset: int) -> Resul
                                            e.cliente, pasa_filtro, cam_offset, hibrido=e.hibrido,
                                            orientacion=e.orientacion_pallet,
                                            capacidad=e.capacidad_pallet, kits=e.kits,
-                                           kits_mezclar=e.kits_mezclar, mezclar=e.mezclar_pallets)
+                                           kits_mezclar=e.kits_mezclar, mezclar=e.mezclar_pallets,
+                                           vehiculo_propio=e.flujos_vehiculo_propio, mezclar_flujos=e.mezclar_flujos)
     if modo == "MDA PREDISTRIBUIDO":
         if not e.predistribuido:
             raise ValueError("Falta la tabla Predistribuido (sucursal, SKU y unidades).")

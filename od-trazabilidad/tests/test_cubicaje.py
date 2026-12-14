@@ -1386,3 +1386,17 @@ def test_sda_predist_flujos_distintos_no_se_mezclan_en_un_pallet_y_el_primero_se
     flujos = [p["flujo"] for p in sorted(r.pallets, key=lambda p: p["numero"])]
     assert flujos == sorted(flujos)                                      # todos los A antes que los B
     assert {"A", "B"} == set(flujos) and any("Flujos separados" in a for a in r.avisos)
+
+
+def test_sda_predist_cada_flujo_en_sus_propios_camiones():
+    pos = [Posicion("S135000785", "ASPIRADORA STK15", 30, "4001", 5), Posicion("900081624", "MDWMT16W", 8, "4001", 6)]
+    pre = [FilaPredist("SUC-01", "S135000785", 10, flujo="A"), FilaPredist("SUC-02", "S135000785", 20, flujo="A"),
+           FilaPredist("SUC-01", "900081624", 4, flujo="B"), FilaPredist("SUC-02", "900081624", 4, flujo="B")]
+    r = segmentar(_entrada_sda_pd(posiciones=pos, predistribuido=pre, flujos_vehiculo_propio=True))
+    assert sum(f.unidades for f in r.filas04) == 38 and len(r.camiones) == 2
+    por_camion = {}
+    for f in r.filas04:
+        por_camion.setdefault(f.vehiculo, set()).add(f.sku)
+    assert por_camion == {1: {"S135000785"}, 2: {"900081624"}}                   # el flujo A en el camión 1, el B en el 2
+    assert {p.container for p in r.placed} == {1, 2} and sorted(p["numero"] for p in r.pallets) == list(range(1, len(r.pallets) + 1))
+    assert {p["vehiculo"] for p in r.pallets if p["flujo"] == "B"} == {2}

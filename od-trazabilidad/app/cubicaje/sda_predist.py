@@ -345,16 +345,64 @@ def consolidar_conchos(pallets: list[Pallet], placements: dict, bloques: list[Bl
     return finales, plc_finales, len(pallets) - len(finales)
 
 
+def _por_flujo(nombres, posiciones, predist, cache, pal_L, pal_W, pal_H, usa_caja_master, cliente, pasa_filtro, cam_offset,
+               hibrido, orientacion, capacidad, kits, kits_mezclar, mezclar, mezclar_flujos) -> Resultado:
+    """Un cubicaje por flujo, cada uno en sus propios camiones, y se juntan en un solo resultado."""
+    res = Resultado(modo="SDA PREDISTRIBUIDO")
+    pal_off = 0
+    for fl in nombres:
+        suyas = [f for f in predist if str(getattr(f, "flujo", "") or "").strip().upper() == fl]
+        mz = (fl in {str(x).strip().upper() for x in mezclar_flujos}) if mezclar_flujos is not None else mezclar
+        r = cubicaje_sda_predistribuido(posiciones, suyas, cache, pal_L, pal_W, pal_H, usa_caja_master, cliente, pasa_filtro,
+                                        cam_offset + len(res.camiones), hibrido, orientacion, capacidad, kits, kits_mezclar, mz)
+        off_cam = len(res.camiones)
+        for p in r.placed:
+            p.container += off_cam
+            if p.pallet:
+                p.pallet += pal_off
+        for f in r.filas04:
+            f.vehiculo += off_cam
+            if f.pallet:
+                f.pallet += pal_off
+        for p in r.pallets:
+            p["numero"] += pal_off
+            p["vehiculo"] += off_cam
+            p["flujo"] = p.get("flujo") or fl
+        pal_off += len(r.pallets)
+        res.camiones += r.camiones
+        res.filas03 += r.filas03
+        res.filas04 += r.filas04
+        res.placed += r.placed
+        res.pallets += r.pallets
+        res.por_caja.update(r.por_caja)
+        res.sin_medidas += [x for x in r.sin_medidas if x not in res.sin_medidas]
+        res.sin_ubicar.update(r.sin_ubicar)
+        res.avisos += [(f"[{fl or 'sin flujo'}] " if len(nombres) > 1 else "") + a for a in r.avisos]
+    res.avisos.append("Flujos en camiones separados: " + " | ".join(
+        f"{fl or 'sin flujo'}: " + ", ".join(sorted({c.tipo for c in res.camiones if any(
+            p.get('flujo') == fl and p['vehiculo'] == c.numero - cam_offset for p in res.pallets)})) for fl in nombres) + ".")
+    return res
+
+
 def cubicaje_sda_predistribuido(posiciones: list[Posicion], predist: list[FilaPredist],
                                 cache: dict[str, Dims], pal_L: float, pal_W: float, pal_H: float,
                                 usa_caja_master: bool, cliente: str, pasa_filtro=None,
                                 cam_offset: int = 0, hibrido: bool | None = None,
                                 orientacion: str = "excel", capacidad: str = "geometria",
                                 kits: dict | None = None, kits_mezclar: bool = False,
-                                mezclar: bool = False) -> Resultado:
+                                mezclar: bool = False, vehiculo_propio: bool = False,
+                                mezclar_flujos: list[str] | None = None) -> Resultado:
     """SDA predistribuido. Por defecto los pallets son de UNA sola sucursal (mono-sucursal): lo que queda casi solo en el
     último pallet de una sucursal sigue siendo un pallet de esa sucursal. Con `mezclar` (el marcador Mix) los conchos de
-    varias sucursales se juntan en pallets compartidos para ahorrar espacio."""
+    varias sucursales se juntan en pallets compartidos para ahorrar espacio.
+
+    Con varios flujos y `vehiculo_propio`, cada flujo se cubica aparte y va en sus propios camiones (el primero en los
+    primeros). `mezclar_flujos` dice en qué flujos se juntan las cajas sueltas de varias sucursales; sin él, rige `mezclar`."""
+    if vehiculo_propio:
+        nombres = list(dict.fromkeys(str(getattr(f, "flujo", "") or "").strip().upper() for f in predist))
+        if len(nombres) > 1:
+            return _por_flujo(nombres, posiciones, predist, cache, pal_L, pal_W, pal_H, usa_caja_master, cliente, pasa_filtro,
+                              cam_offset, hibrido, orientacion, capacidad, kits, kits_mezclar, mezclar, mezclar_flujos)
     from .kits import armar_pallets_kit, separar_kits_predist
     res = Resultado(modo="SDA PREDISTRIBUIDO")
     restric = restricciones_sda()
