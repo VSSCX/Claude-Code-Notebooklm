@@ -56,7 +56,7 @@ ALERTAS = {
     "mkp": {"col": "Alerta MKP", "val": "Atención MKP", "ov": {"bodega": BASE_BODEGA}},
     "fac": {"col": "Facturado Sin Despacho", "val": "Facturado sin despacho", "ov": {"bodega": BASE_BODEGA}},
 }
-DIM_KEYS = ("canal", "cliente", "status", "sla", "sla_excluir", "bodega", "buscar", "clasif2")
+DIM_KEYS = ("canal", "cliente", "status", "sla", "sla_excluir", "bodega", "buscar", "clasif2", "codigo")
 
 
 # --------------------------------------------------------------------------- utilidades
@@ -347,18 +347,22 @@ def _codigos_por_pedido(items: pd.DataFrame) -> pd.DataFrame:
 
 
 def _mascara_busqueda(d: pd.DataFrame, q: str) -> pd.Series:
-    """Busca en Sequence, Order (id VTEX), Pedido SAP, N° de pedido del cliente (marketplace) y codigo SAP del producto."""
+    """Busca el pedido en Sequence, PV SAP, Order (MEL-2000017857656370) y N° de orden del cliente (2000017857656370)."""
     m = pd.Series(False, index=d.index)
     for c in ("Sequence", "Order", "Pedido SAP", "Pedido_Cliente"):
         if c in d.columns:
             m |= d[c].astype(str).str.contains(q, case=False, regex=False, na=False)
-    cods = _CACHE.get("codigos")
-    qc = q.strip().upper().lstrip("0")
-    if cods is not None and len(qc) >= 4:                    # codigo SAP: exacto o parte (desde 4 caracteres, para no traer todo)
-        seqs = set(cods.loc[cods["cod"].str.contains(qc, regex=False, na=False), "Sequence"])
-        if seqs:
-            m |= d["Sequence"].isin(seqs)
     return m
+
+
+def secuencias_codigo(q: str) -> set:
+    """Sequence de los pedidos que traen un producto con ese codigo SAP (con o sin ceros; desde 4 caracteres acepta una parte)."""
+    cods = _CACHE.get("codigos")
+    qc = str(q or "").strip().upper().lstrip("0")
+    if cods is None or not qc:
+        return set()
+    sel = cods["cod"] == qc if len(qc) < 4 else cods["cod"].str.contains(qc, regex=False, na=False)
+    return set(cods.loc[sel, "Sequence"])
 
 
 def secuencias_clasif2(nombres) -> set:
@@ -443,6 +447,9 @@ def _aplicar_filtros(dim: pd.DataFrame, f: dict) -> pd.DataFrame:
     q = str(f.get("buscar") or "").strip()
     if q:
         d = d[_mascara_busqueda(d, q)]
+    cod = str(f.get("codigo") or "").strip()
+    if cod:                                                  # filtro de producto por codigo SAP
+        d = d[d["Sequence"].isin(secuencias_codigo(cod))]
     if f.get("fecha_ini"):
         d = d[d["Creation_Date"] >= pd.Timestamp(f["fecha_ini"])]
     if f.get("fecha_fin"):
@@ -574,7 +581,7 @@ def _top(dim, col, n=12):
 
 
 # Columnas por las que se puede ordenar cada tabla (clave del navegador -> columna del modelo)
-ORDEN_DET = {"sequence": "Sequence", "pedido_sap": "Pedido SAP", "estado": "Estado Pedido", "canal": "Canal", "cliente": "SalesChannelName",
+ORDEN_DET = {"sequence": "Sequence", "pedido_sap": "Pedido SAP", "orden": "Order", "estado": "Estado Pedido", "canal": "Canal", "cliente": "SalesChannelName",
              "sla": "SLA_Type", "fecha": "Creation_Date", "sed": "Shipping_Estimate_Date", "monto": "Total_Value"}
 ORDEN_CRIT = {"sequence": "Sequence", "canal": "Canal", "dias": "Dias Facturado Pendiente", "monto": "Total_Value"}
 
@@ -608,7 +615,7 @@ def _criticos(dim, orden=None):
 
 
 COLS_DET = ["Sequence", "Creation_Date", "Estado Pedido", "Canal", "SLA_Type", "warehouse", "Status", "Total_Value",
-            "Pedido SAP", "Shipping_Estimate_Date", "Antigüedad Días", "SalesChannelName"]
+            "Pedido SAP", "Shipping_Estimate_Date", "Antigüedad Días", "SalesChannelName", "Order", "Pedido_Cliente"]
 
 
 def _fecha(serie):
@@ -626,9 +633,10 @@ def _detalle(dim, recientes, orden=None):
         det = det.sort_values(["_nuevo", "_ord", "Antigüedad Días"], ascending=[False, True, False]).head(500)
     cols = zip(det["Sequence"], _fecha(det["Creation_Date"]), det["Estado Pedido"], det["Canal"], det["SLA_Type"],
                det["warehouse"], det["Status"], det["Total_Value"].fillna(0).astype(float), det["Pedido SAP"],
-               det["_nuevo"], _fecha(det["Shipping_Estimate_Date"]), det["SalesChannelName"])
+               det["_nuevo"], _fecha(det["Shipping_Estimate_Date"]), det["SalesChannelName"], det["Order"], det["Pedido_Cliente"])
     return [{"sequence": sq, "fecha": f, "estado": e, "canal": c, "sla": sla, "warehouse": w, "status": st, "monto": m,
-             "pedido_sap": ps, "nuevo": bool(n), "sed": sed, "cliente": cl} for sq, f, e, c, sla, w, st, m, ps, n, sed, cl in cols]
+             "pedido_sap": ps, "nuevo": bool(n), "sed": sed, "cliente": cl, "orden": str(o or ""), "pedido_cliente": str(pc or "")}
+            for sq, f, e, c, sla, w, st, m, ps, n, sed, cl, o, pc in cols]
 
 
 def construir(filtros: dict) -> dict:

@@ -137,3 +137,6 @@ table.t th.ord .thw span:first-child{white-space:nowrap}
 .screen.pedidos .rail-col .card-h h2{font-size:.9375rem}
 .screen.pedidos .rail-col .crow{padding:.3125rem 1rem .4375rem}
 table.t2 td{padding-top:.3125rem;padding-bottom:.3125rem}
+table.t2 td.c-ord b{display:block;font-weight:600;white-space:nowrap}
+table.t2 td.c-ord small{display:block;color:var(--text-3);font-size:.75rem;line-height:1.25;white-space:nowrap}
+.tv .c-ord{display:none}

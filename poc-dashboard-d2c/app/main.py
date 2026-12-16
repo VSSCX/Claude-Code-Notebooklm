@@ -49,8 +49,11 @@ async def cabeceras_de_seguridad(request: Request, call_next):
     resp = await call_next(request)
     for k, v in CABECERAS.items():
         resp.headers.setdefault(k, v)
-    if request.url.path.startswith("/api/"):
+    ruta = request.url.path
+    if ruta.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"      # los datos nunca se guardan en cache intermedia
+    elif ruta.startswith(("/js/", "/css/")):
+        resp.headers["Cache-Control"] = "no-cache"      # el navegador revalida (304 si no cambio): tras actualizar nunca mezcla JS/CSS viejos con nuevos
     return resp
 
 

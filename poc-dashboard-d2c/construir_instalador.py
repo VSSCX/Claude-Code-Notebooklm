@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Genera POC_Dashboard.py (el instalador todo-en-uno) a partir de esta carpeta.
 
-Uso:   py construir_instalador.py [--version 4.1] [--base instalador_base.py] [--salida POC_Dashboard.py]
+Uso:   py construir_instalador.py [--version 4.2] [--base instalador_base.py] [--salida POC_Dashboard.py]
 
 Toma el codigo del instalador anterior (todo lo que NO es el paquete), le cambia la version, el paquete
 comprimido y el checksum, y deja el archivo listo para repartir. Los archivos de texto van como texto;
@@ -23,7 +23,7 @@ RAIZ = [".env.example", ".gitignore", "requirements.txt", "run.bat", "servidor.b
 CARPETAS = ["app", "public"]
 
 
-def reunir():
+def reunir(version: str = ""):
     rutas = [AQUI / r for r in RAIZ]
     for c in CARPETAS:
         rutas += sorted(p for p in (AQUI / c).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
@@ -34,6 +34,8 @@ def reunir():
             paquete[rel] = {"b64": base64.b64encode(p.read_bytes()).decode("ascii")}
         else:
             paquete[rel] = p.read_bytes().decode("utf-8").replace("\r\n", "\n")
+            if version and rel in ("public/index.html", "public/login.html"):   # cada version pide JS/CSS con otra URL: el navegador no usa los viejos
+                paquete[rel] = re.sub(r'((?:src|href)="/(?:js|css)/[a-z_]+\.(?:js|css))(\?v=[0-9.]+)?"', rf'\1?v={version}"', paquete[rel])
     return paquete
 
 
@@ -73,13 +75,13 @@ COPIAR_NUEVO = '''def copiar_archivos(destino, archivos):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--version", default="4.1")
+    ap.add_argument("--version", default="4.2")
     ap.add_argument("--base", default=str(AQUI / "instalador_base.py"))
     ap.add_argument("--salida", default=str(AQUI / "POC_Dashboard.py"))
     a = ap.parse_args()
 
     src = Path(a.base).read_text(encoding="utf-8")
-    raw = json.dumps(reunir(), ensure_ascii=False).encode("utf-8")
+    raw = json.dumps(reunir(a.version), ensure_ascii=False).encode("utf-8")
     b64 = base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
     lineas = "\n".join(f'    "{b64[i:i + 108]}"' for i in range(0, len(b64), 108))
 

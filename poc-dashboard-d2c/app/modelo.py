@@ -29,6 +29,9 @@ def construir(orders: pd.DataFrame, order_items: pd.DataFrame, sap: pd.DataFrame
     if "Pedido_Cliente" not in o.columns:                       # N° de pedido del cliente/marketplace (puede no venir)
         o["Pedido_Cliente"] = ""
     o["Pedido_Cliente"] = o["Pedido_Cliente"].fillna("").astype(str).str.strip().replace({"None": "", "nan": ""})
+    # sin columna propia: el N° de la orden del cliente sale de Order sin el prefijo del marketplace (MEL-2000017857656370 -> 2000017857656370)
+    deriv = o["Order"].astype(str).str.extract(r"^[A-Za-z]{2,6}-(\d{6,})(?:-\d{1,3})?$")[0].fillna("")
+    o["Pedido_Cliente"] = o["Pedido_Cliente"].where(o["Pedido_Cliente"] != "", deriv)
 
     sap = sap.copy()
     sap["OC"] = sap["OrdenCompra"].astype(str).str.strip()

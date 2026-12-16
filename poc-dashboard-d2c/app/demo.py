@@ -103,13 +103,13 @@ def agregar_pedido() -> dict:
         sla = r.choice(SLAS)
         wh = "EC01"
         sed = HOY + timedelta(days=r.choice([0, 1, 2]))
-        orden_id = f"MEL-{seq}"
+        orden_id = orden_vtex(canal, seq)
         lineas, unid, monto = _lineas(r, seq, orden_id, sla, sed, wh)
         orden = {"Order": orden_id, "Sequence": seq, "Creation_Date": HOY, "Record_Date": HOY,
                  "Creation_DateTime": creado, "Status": "ready-for-handling", "Total_Value": monto,
                  "SalesChannel": 8, "SalesChannelName": canal, "SLA_Type": sla, "warehouse": wh,
                  "Unidades": unid, "Lineas": len(lineas), "Shipping_Estimate_Date": sed,
-                 "Pedido_Cliente": pedido_cliente(canal, seq)}
+                 "Pedido_Cliente": "" if canal == "MELI" else pedido_cliente(canal, seq)}
         stock = []
         _EXTRAS.append((orden, lineas, stock))
         return {"sequence": seq, "canal": canal, "hora": creado.strftime("%H:%M:%S")}
@@ -120,6 +120,11 @@ def pedido_cliente(canal: str, seq) -> str:
     n = int(seq)
     return {"MELI": str(2000016000000000 + n * 7), "Falabella": str(3100000000 + n), "Ripley": f"RIP{n}",
             "Paris": f"PAR-{n}", "Walmart": str(9000000000 + n), "Hites": f"H{n}"}.get(canal, "")
+
+
+def orden_vtex(canal: str, seq) -> str:
+    """Order como viene de VTEX: en MELI es MEL- + N° de la venta (MEL-2000017857656370)."""
+    return f"MEL-{pedido_cliente(canal, seq)}" if canal == "MELI" else f"{seq}-01"
 
 
 def datos_demo():
@@ -147,12 +152,13 @@ def datos_demo():
                 status = R.choices(["invoiced", "ready-for-handling"], weights=[90, 10])[0]
             sed = f + timedelta(days=R.choice([-1, 0, 0, 1, 2, 3, 5]))
             hora = datetime(f.year, f.month, f.day) + timedelta(seconds=R.randint(0, 86399))
-            lineas, unid, monto = _lineas(R, s, f"MEL-{seq}", sla, sed, wh)
+            lineas, unid, monto = _lineas(R, s, orden_vtex(canal, s), sla, sed, wh)
             orders.append({
-                "Order": f"MEL-{seq}", "Sequence": s, "Creation_Date": f, "Record_Date": f,
+                "Order": orden_vtex(canal, s), "Sequence": s, "Creation_Date": f, "Record_Date": f,
                 "Creation_DateTime": hora, "Status": status, "Total_Value": monto, "SalesChannel": 8,
                 "SalesChannelName": canal, "SLA_Type": sla, "warehouse": wh, "Unidades": unid,
-                "Lineas": len(lineas), "Shipping_Estimate_Date": sed, "Pedido_Cliente": pedido_cliente(canal, s)})
+                "Lineas": len(lineas), "Shipping_Estimate_Date": sed,
+                "Pedido_Cliente": "" if canal == "MELI" else pedido_cliente(canal, s)})   # MELI: sale de Order (MEL-...)
             items.extend(lineas)
             ingresa = not caido and not reciente and R.random() < 0.9      # el pedido entra a SAP completo (todas sus lineas)
             for k, l in enumerate(lineas if ingresa else []):

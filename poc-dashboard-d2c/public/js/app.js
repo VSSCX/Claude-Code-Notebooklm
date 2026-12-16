@@ -105,12 +105,13 @@ function quitarFiltro(k,val){   // ✕ de una ficha de filtro activo
   else if(k==='tarjeta')f.tarjeta=null;
   else if(k==='periodo'){sinFechas();}
   else if(k==='buscar')f.buscar='';
+  else if(k==='codigo')f.codigo='';
   else if(k==='bodega'){f.bodega=val==='todas'?[...BASE]:f.bodega.filter(x=>x!==val);if(!f.bodega.length)f.bodega=[...BASE];}
   else f[k]=(f[k]||[]).filter(x=>x!==val);
   aplicarCruzado();
 }
 function limpiarTodo(){   // quita todos los filtros que se pusieron con clics (el período vuelve al de la pantalla)
-  Object.assign(S.filtros,{canal:[],cliente:[],clasif2:[],entrega:[],causa:[],estado_ped:[],estado_ent:[],status:[],sla:[],buscar:''},INICIAL());
+  Object.assign(S.filtros,{canal:[],cliente:[],clasif2:[],entrega:[],causa:[],estado_ped:[],estado_ent:[],status:[],sla:[],buscar:'',codigo:''},INICIAL());
   sinFechas();aplicarCruzado();
 }
 function ordenar(th){
@@ -141,7 +142,8 @@ document.addEventListener('change',ev=>{
 let _t=null;
 document.addEventListener('input',ev=>{
   const q=ev.target.closest('[data-buscar]');if(!q)return;
-  clearTimeout(_t);_t=setTimeout(()=>{S.filtros.buscar=q.value.trim();cargar();},350);
+  const k=q.dataset.buscar==='codigo'?'codigo':'buscar';
+  clearTimeout(_t);_t=setTimeout(()=>{S.filtros[k]=q.value.trim();cargar();},350);
 });
 let _idle=null;   // modo TV: el cursor se oculta si nadie lo mueve
 document.addEventListener('mousemove',()=>{const d=document.documentElement;d.classList.remove('idle');clearTimeout(_idle);_idle=setTimeout(()=>d.classList.add('idle'),4000);});

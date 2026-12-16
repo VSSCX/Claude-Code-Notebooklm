@@ -152,9 +152,13 @@ _r = dim[dim["Pedido_Cliente"] != ""].iloc[3]
 prueba("el N° de pedido del cliente (ej. venta MELI) encuentra su pedido",
        list(servicio._aplicar_filtros(dim, {"alcance": "todos", "buscar": _r["Pedido_Cliente"]})["Sequence"]) == [_r["Sequence"]])
 _c = servicio._CACHE["codigos"]; _cod = _c[_c["Sequence"] == _r["Sequence"]]["cod"].iloc[0]
-_f = servicio._aplicar_filtros(dim, {"alcance": "todos", "buscar": "000" + _cod})
-prueba("el codigo SAP del producto (con o sin ceros) trae los pedidos que lo incluyen",
+_f = servicio._aplicar_filtros(dim, {"alcance": "todos", "codigo": "000" + _cod})
+prueba("el filtro de producto (codigo SAP, con o sin ceros) trae los pedidos que lo incluyen",
        _r["Sequence"] in set(_f["Sequence"]) and len(_f) == _c[_c["cod"].str.contains(_cod, regex=False)]["Sequence"].nunique())
+_m = dim[dim["Order"].str.startswith("MEL-")].iloc[0]
+prueba("la orden MELI se encuentra con y sin el prefijo MEL-",
+       all(list(servicio._aplicar_filtros(dim, {"alcance": "todos", "buscar": q})["Sequence"]) == [_m["Sequence"]]
+           for q in (_m["Order"], _m["Order"][4:])) and _m["Pedido_Cliente"] == _m["Order"][4:])
 prueba("el asistente reconoce el N° de pedido del cliente", p("estado del pedido " + _r["Pedido_Cliente"]).get("pedido", {}).get("sequence") == _r["Sequence"])
 csv_c, n_c = servicio.exportar_pedidos({"alcance": "todos"}, True)
 prueba("criticos: solo facturados en SAP y pendientes en VTEX", n_c == int((dim["Facturado Sin Despacho"] == "Facturado sin despacho").sum()) and n_c > 0)

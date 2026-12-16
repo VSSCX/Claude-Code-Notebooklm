@@ -32,10 +32,12 @@ function renderSlicers(){
   ['canal','cliente','clasif2','status','sla'].forEach(k=>{if(f[k][0])act.push(({canal:'Canal',cliente:'Cliente',clasif2:'Clasificación',status:'Status',sla:'SLA'})[k]+' '+f[k].join(', '));});
   if(!igual(f.bodega,BASE))act.push('Bodega '+(f.bodega.length?f.bodega.join(', '):'todas'));
   if(f.buscar)act.push('Búsqueda “'+f.buscar+'”');
+  if(f.codigo)act.push('Código SAP '+f.codigo);
   const etqPer=pe==='mes'?'mes en curso':pe==='mes_ant'?'mes anterior':pe==='30'?'últimos 30 días':pe==='todo'?'todo el período':(f.fecha_ini===f.fecha_fin?fd(f.fecha_ini):fd(f.fecha_ini)+' a '+fd(f.fecha_fin));
   const fsum=`<div class="fsum"><span class="cap">Filtros</span> ${['Creación: '+etqPer,...act].map(esc).join(', ')}${!act.length&&S.view==='pedidos'&&f.alcance==='abiertos'?', pedidos en seguimiento':''}</div>`;
   morph(el,`<button class="btn fbtn" data-ftoggle aria-expanded="${!!S.fa}">Filtros${act.length?` (${act.length})`:''}${ico(S.fa?'arriba':'abajo',14)}</button>`+fsum+`<div class="fgrid ${S.fa?'open':''}">`+sel('canal','Canal',o.canal)+sel('cliente','Cliente',o.cliente)+bodega+periodo+fechas
-   +`<div class="sl q"><label for="sl-q">Buscar pedido</label><input id="sl-q" name="buscar" autocomplete="off" spellcheck="false" type="search" data-buscar placeholder="Pedido, SAP, cliente o código…" title="Busca por Sequence, pedido SAP, N° de pedido del cliente (ej. venta MELI) o código SAP del producto" value="${esc(f.buscar)}"></div>`
+   +`<div class="sl q"><label for="sl-q">Buscar pedido</label><input id="sl-q" name="buscar" autocomplete="off" spellcheck="false" type="search" data-buscar="buscar" placeholder="Sequence, PV SAP u orden (MEL-…)" title="Busca por Sequence, PV de SAP u orden del cliente: MEL-2000017857656370 o solo 2000017857656370" value="${esc(f.buscar)}"></div>`
+   +`<div class="sl w"><label for="sl-cod">Producto (código SAP)</label><input id="sl-cod" name="codigo" autocomplete="off" spellcheck="false" type="search" inputmode="numeric" data-buscar="codigo" placeholder="Ej. 920010001" title="Muestra los pedidos que traen ese producto (con o sin ceros a la izquierda)" value="${esc(f.codigo||'')}"></div>`
    +mas+`<button class="btn" data-limpiar-sl title="Vuelve a la vista inicial">Restablecer</button></div>`);
 }
 function renderNav(){
@@ -71,9 +73,9 @@ function chipEntrega(r,hoy){   // la entrega estimada con su estado: vencida, ho
 function tablaDetalle(){
   const d=S.data,rows=d.detalle;
   if(!rows.length)return vacio('Sin pedidos','Ningún pedido cumple los filtros actuales.');
-  return `<table class="t t2"><thead><tr>${thOrd('det','sequence','Pedido')}${thOrd('det','pedido_sap','Pedido SAP','c-sap')}${thOrd('det','estado','Estado')}${thOrd('det','cliente','Cliente · SLA','c-sla')}${thOrd('det','fecha','Creación','c-crea')}${thOrd('det','sed','Entrega estimada')}${thOrd('det','monto','Monto','n c-monto')}</tr></thead><tbody>
+  return `<table class="t t2"><thead><tr>${thOrd('det','sequence','Pedido')}${thOrd('det','pedido_sap','Pedido SAP','c-sap')}${thOrd('det','orden','Orden cliente','c-ord')}${thOrd('det','estado','Estado')}${thOrd('det','cliente','Cliente · SLA','c-sla')}${thOrd('det','fecha','Creación','c-crea')}${thOrd('det','sed','Entrega estimada')}${thOrd('det','monto','Monto','n c-monto')}</tr></thead><tbody>
   ${rows.map(r=>`<tr id="r${esc(r.sequence)}" class="clic ${r.nuevo?'nw':''} ${S.dr&&S.dr.seq===r.sequence?'sel':''}" data-pv="${esc(r.sequence)}" tabindex="0" aria-haspopup="dialog" title="Clic: ver las líneas del pedido. ${esc(r.warehouse)}">
-    <td class="pd"><b class="num" translate="no">${esc(r.sequence)}</b>${r.nuevo?'<span class="tag tagnew">NUEVO</span>':''}</td><td class="num c-sap">${esc(r.pedido_sap||'-')}</td><td>${pill(r.estado)}</td>
+    <td class="pd"><b class="num" translate="no">${esc(r.sequence)}</b>${r.nuevo?'<span class="tag tagnew">NUEVO</span>':''}</td><td class="num c-sap">${esc(r.pedido_sap||'-')}</td><td class="num c-ord" translate="no">${r.orden?`<b>${esc(r.orden)}</b>${r.pedido_cliente&&r.pedido_cliente!==r.orden?`<small>${esc(r.pedido_cliente)}</small>`:''}`:'-'}</td><td>${pill(r.estado)}</td>
     <td class="cl c-sla" title="${esc(r.sla)}"><b>${esc(r.cliente||r.canal)}</b><small>${esc(r.canal)} · ${esc(r.sla)}</small></td><td class="c-crea">${fd(r.fecha)}</td><td>${chipEntrega(r,d.hoy)}</td><td class="n c-monto">${money(r.monto)}</td></tr>`).join('')}
 </tbody></table>`;
 }
@@ -132,6 +134,7 @@ function chipsActivos(){
   const ds=diaSel(),ms=mesSel();
   if(S.per==='custom'){if(ds)add('periodo','Creados el '+fd(ds).slice(0,5));else if(ms)add('periodo','Creados en '+mes(ms));else if(f.fecha_ini)add('periodo','Creados del '+fd(f.fecha_ini).slice(0,5)+' al '+fd(f.fecha_fin).slice(0,5));}
   if(f.buscar)add('buscar','Búsqueda “'+f.buscar+'”');
+  if(f.codigo)add('codigo','Código SAP '+f.codigo);
   return out;
 }
 function barraRapida(conAlertas){
