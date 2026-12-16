@@ -813,8 +813,11 @@ function pdfNombre(c,i,total){
   return 'Cubicaje_'+ped+'_'+(esSoloPallet(c.tipo)?'Pallet':'Camion')+n+'de'+total+'_'+san(c.tipo||'')+'.pdf';
 }
 // Encuadre ajustado al camion y su carga: la foto aprovecha todo el ancho (antes el camion quedaba chico en una hoja vertical)
+var PDF_TRAMO=null;      // {x0,x1}: encuadra solo ese tramo del camion (cm desde el fondo); asi las cajas salen grandes
 function pdfEncuadrar(azv,elv,aspect){
-  var box=new THREE.Box3().setFromObject(group), c0=box.getCenter(new THREE.Vector3()), mn=box.min, mx=box.max, pts=[];
+  var box=new THREE.Box3().setFromObject(group);
+  if(PDF_TRAMO){box.min.x=PDF_TRAMO.x0;box.max.x=PDF_TRAMO.x1;}
+  var c0=box.getCenter(new THREE.Vector3()), mn=box.min, mx=box.max, pts=[];
   [mn.x,mx.x].forEach(function(x){[mn.y,mx.y].forEach(function(y){[mn.z,mx.z].forEach(function(z){pts.push(new THREE.Vector3(x,y,z));});});});
   camera.aspect=aspect;camera.updateProjectionMatrix();ctr.copy(c0);az=azv;el=elv;
   var lo=300,hi=40000;
@@ -881,11 +884,13 @@ async function exportPDF(soloActual){
     (c.items||[]).forEach(function(it){if(!BN_NIVEL.has(it.color))BN_NIVEL.set(it.color,BN_PALETA[seqBN[BN_NIVEL.size%seqBN.length]]);});   // el mismo color en la tabla y en las cajas
     buildScene(i);
     var doc=new jsPDF({orientation:'portrait',unit:'mm',format:'a4'});
+    if(DATA.vev){pdfVev(doc,c,i,CAM.length,VISTAS);}                        // VeV: tantos productos que van solos en la primera hoja y el cubicaje, grande, en hojas apaisadas
+    else{
     var lay=pdfDisposicion(c,VISTAS);
     for(var pg=0;pg<lay.paginas.length;pg++){                              // cada hoja repite la cabecera y el detalle de carga
       if(pg>0)doc.addPage();
       pdfPagina(doc,c,i,CAM.length,lay.paginas[pg].map(function(k){return [k,VISTAS[k]];}),VISTAS.length,lay,lay.esc[pg]);
-    }
+    }}
     doc.save(pdfNombre(c,i,CAM.length));                                   // un archivo por camion, con su numero en el nombre
     if(k<idxs.length-1)await pdfPausa(700);                                // el navegador acepta una descarga tras otra con una pausa corta
   }
@@ -913,6 +918,48 @@ function pdfDisposicion(c,vistas){
   paginas.push(act);
   var esc=paginas.map(function(pg){var sm=pg.reduce(function(a,k){return a+altos[k];},0);return Math.min(1,cap(pg.length)/sm);});
   return {n:n,dos:dos,rh:rh,yTabla:yTabla,altoTabla:altoTabla,yFoto:yFoto,rot:rot,altoFoto:Math.max(50,pie-yFoto-rot),altos:altos,paginas:paginas,esc:esc};
+}
+// VeV: la lista de productos es larga, asi que va sola (una o varias hojas verticales) y despues el cubicaje en hojas apaisadas,
+// una por tramo del camion (la planta, de cerca) y una por cada vista de 3/4 del camion completo.
+function pdfVev(doc,c,i,total,VISTAS){
+  var items=c.items||[], n=items.length, dos=n>26, rh=dos?4.8:(n<=10?6.4:(n<=18?5.6:4.9)), yTabla=51;
+  var filasPag=Math.max(4,Math.floor((PDF.H-16-yTabla-6.5-8)/rh))*(dos?2:1), trozos=[];
+  for(var k=0;k<Math.max(1,Math.ceil(n/filasPag));k++)trozos.push(items.slice(k*filasPag,(k+1)*filasPag));
+  trozos.forEach(function(tr,k){
+    if(k>0)doc.addPage('a4','portrait');
+    pdfPagina(doc,c,i,total,[],VISTAS.length,{n:n,dos:dos,rh:rh,yTabla:yTabla,itemsPag:tr,total:k===trozos.length-1,altos:[],yFoto:0,rot:0},null);
+    doc.setFont('helvetica','italic');doc.setFontSize(8);doc.setTextColor(70,76,88);
+    doc.text('El cubicaje (planta por tramos y vistas 3/4) va en las hojas siguientes. Cada caja lleva la letra de su producto.',PDF.M,PDF.H-16);
+  });
+  var xs=(c.cajas||[]).map(function(b){return b.x;}), xe=(c.cajas||[]).map(function(b){return b.x+b.dx;});
+  var x0=xs.length?Math.min.apply(null,xs):0, x1=xe.length?Math.max.apply(null,xe):c.L, nt=Math.max(1,Math.ceil((x1-x0)/480)), paso=(x1-x0)/nt, ov=paso*0.04+4;
+  for(var t=0;t<nt;t++){
+    PDF_TRAMO={x0:Math.max(0,x0+t*paso-ov),x1:Math.min(c.L,x0+(t+1)*paso+ov)};
+    try{pdfHojaVista(doc,c,i,total,VISTAS[0],nt>1?('tramo '+(t+1)+' de '+nt+'  ·  desde '+((x0+t*paso)/100).toFixed(1).replace('.',',')+' hasta '+((x0+(t+1)*paso)/100).toFixed(1).replace('.',',')+' m del fondo'):'',2400);}
+    finally{PDF_TRAMO=null;}
+  }
+  PDF_TRAMO={x0:Math.max(0,x0-15),x1:Math.min(c.L,x1+60)};              // las vistas 3/4 encuadran toda la carga (sin el tramo vacio del camion)
+  try{[1,2].forEach(function(k){pdfHojaVista(doc,c,i,total,VISTAS[k],'toda la carga',2400);});}
+  finally{PDF_TRAMO=null;}
+}
+function pdfHojaVista(doc,c,i,total,vista,detalle,px){
+  doc.addPage('a4','landscape');
+  var W=297,H=210,M=10,INK=PDF.INK,GRIS=PDF.GRIS, n=c.idx||(i+1), nombre=(esSoloPallet(c.tipo)?'Pallet ':'Camión ')+n+' de '+total;
+  doc.setFont('helvetica','bold');doc.setFontSize(14);doc.setTextColor.apply(doc,INK);doc.text('ORDER DESK',M,13);
+  var gs=gruposDe(c), zs=zonasDe(c), tx=(gs.length?etiquetaGrupos(gs):'')+(zs.length?(gs.length?'   ·   ':'')+(zs.length===1?'ZONA ':'ZONAS ')+zs.join(' + '):'');
+  doc.setFontSize(10);doc.text(tx||'Cubicaje VeV',M+42,13);
+  doc.setFontSize(11);doc.text(nombre,W-M,13,{align:'right'});
+  doc.setFont('helvetica','normal');doc.setFontSize(8.5);doc.setTextColor.apply(doc,GRIS);
+  var uni=(c.items||[]).reduce(function(a,it){return a+(it.n||0)*(it.m||1);},0);
+  doc.text((c.tipo||'')+' ('+Math.round(c.L*10)+' x '+Math.round(c.W*10)+' x '+Math.round(c.H*10)+' mm)   ·   '+fmt(c.volTot)+' m3 ('+Math.max(0,Math.min(100,c.ocupVol||0)).toFixed(0)+' %)   ·   '+fmt(uni)+' unidades   ·   '+fmt(c.pesoTot)+' kg',M,19);
+  doc.setDrawColor.apply(doc,INK);doc.setLineWidth(0.7);doc.line(M,21.5,W-M,21.5);
+  doc.setFont('helvetica','bold');doc.setFontSize(9);doc.setTextColor.apply(doc,INK);
+  doc.text('Vista  ·  '+vista[0]+(detalle?'  ·  '+detalle:''),M,26.6);
+  doc.setFont('helvetica','normal');doc.setFontSize(7.5);doc.setTextColor.apply(doc,GRIS);doc.text('Cada caja lleva la letra de su producto (lista en la primera hoja)',W-M,26.6,{align:'right'});
+  var iw=W-2*M, ih=H-30-12, img=shotWhite(vista[1],vista[2],px,Math.round(px*ih/iw));
+  doc.addImage(img,'JPEG',M,29,iw,ih,undefined,'FAST');
+  doc.setFont('helvetica','normal');doc.setFontSize(8);doc.setTextColor(55);
+  doc.text('Order Desk - Electrolux Chile   |   generado '+new Date().toLocaleDateString('es-CL')+'   |   '+nombre,M,H-6);
 }
 function pdfPagina(doc,c,i,total,vistasPag,nv,lay,esc){
   var W=PDF.W,M=PDF.M,INK=PDF.INK,GRIS=PDF.GRIS,AZUL=PDF.AZUL, ped=(DATA.pedido&&DATA.pedido!=='LIBRE')?DATA.pedido:'';
@@ -967,7 +1014,7 @@ function pdfPagina(doc,c,i,total,vistasPag,nv,lay,esc){
   doc.setFontSize(6.5);doc.setTextColor(100);doc.text('Modelo 3D cabina: "Scania S730 2-Axle 2016"',M,fy+4);
 }
 function pdfTabla(doc,c,lay){
-  var M=PDF.M,INK=PDF.INK,items=c.items||[],W=PDF.W,rh=lay.rh,y0=lay.yTabla;
+  var M=PDF.M,INK=PDF.INK,todos=c.items||[],items=lay.itemsPag||todos,W=PDF.W,rh=lay.rh,y0=lay.yTabla;
   var cw=lay.dos?(W-2*M-6)/2:W-2*M, grupos=lay.dos?[items.slice(0,Math.ceil(items.length/2)),items.slice(Math.ceil(items.length/2))]:[items];
   grupos.forEach(function(g,gi){
     var x=M+gi*(cw+6), y=y0;
@@ -1000,7 +1047,9 @@ function pdfTabla(doc,c,lay){
     });
   });
   // total
+  if(lay.total===false)return;                                           // en una lista de varias hojas, el total va al pie de la ultima
   var ty=y0+6.5+(lay.dos?Math.ceil(items.length/2):items.length)*rh+5.4;
+  items=todos;
   var uni=items.reduce(function(a,it){return a+(it.n||0)*(it.m||1);},0), bult=items.reduce(function(a,it){return a+(it.n||0);},0), peso=items.reduce(function(a,it){return a+(it.n||0)*(it.pesoU||0);},0);
   doc.setFont('helvetica','bold');doc.setFontSize(9);doc.setTextColor.apply(doc,INK);
   doc.text('Total: '+items.length+' producto'+(items.length===1?'':'s')+'  ·  '+fmt(uni)+' unidades'+(bult!==uni?'  ·  '+fmt(bult)+' bultos':'')+'  ·  '+fmt(peso)+' kg',M,ty);
