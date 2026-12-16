@@ -128,6 +128,21 @@ try:
         prueba("una fila de la tabla de detalle abre el detalle del pedido", esperar("document.querySelector('.dr:not([hidden])')!==null&&S.dr!==null"))
         pg.keyboard.press("Escape")
 
+        print("Filtros combinados (cliente + producto) y Restablecer")
+        cod = servicio._CACHE["codigos"]["cod"].value_counts().index[0]
+        pg.select_option("#sl-cliente", "MELI")
+        esperar("S.filtros.cliente[0]==='MELI'&&S.data.n_filtrado<" + str(n0))
+        pg.fill("#sl-cod", cod)
+        esp = len(servicio._aplicar_filtros(servicio._snapshot()[0], {**pg.evaluate("cuerpoFiltros()"), "codigo": cod}))
+        prueba("cliente y código SAP se aplican juntos", esperar(f"S.filtros.codigo==='{cod}'&&S.filtros.cliente[0]==='MELI'&&S.data.n_filtrado==={esp}"), (n(), esp))
+        pg.click("[data-quitar='codigo']")
+        prueba("la ✕ del código vacía el campo y deja el cliente", esperar(f"S.filtros.codigo===''&&document.querySelector('#sl-cod').value===''&&document.querySelector('#sl-cliente').value==='MELI'"))
+        pg.click("[data-limpiar-sl]")
+        prueba("Restablecer deja los campos en blanco (no quedan pegados)", esperar(f"S.data.n_filtrado=={n0}&&document.querySelector('#sl-cliente').value===''&&document.querySelector('#sl-cod').value===''"))
+        pg.click("#sl-cod"); pg.keyboard.type(cod, delay=60)
+        prueba("escribir de nuevo no se suma al texto anterior", esperar(f"S.filtros.codigo==='{cod}'"))
+        pg.click("[data-limpiar-sl]"); esperar(f"S.data.n_filtrado=={n0}")
+
         print("Resumen ejecutivo")
         pg.click("[data-go='resumen']")
         esperar("S.view==='resumen'&&document.getElementById('cComp')&&charts.cClas")

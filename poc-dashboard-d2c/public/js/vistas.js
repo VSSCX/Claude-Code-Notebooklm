@@ -39,6 +39,11 @@ function renderSlicers(){
    +`<div class="sl q"><label for="sl-q">Buscar pedido</label><input id="sl-q" name="buscar" autocomplete="off" spellcheck="false" type="search" data-buscar="buscar" placeholder="Sequence, PV SAP u orden (MEL-…)" title="Busca por Sequence, PV de SAP u orden del cliente: MEL-2000017857656370 o solo 2000017857656370" value="${esc(f.buscar)}"></div>`
    +`<div class="sl w"><label for="sl-cod">Producto (código SAP)</label><input id="sl-cod" name="codigo" autocomplete="off" spellcheck="false" type="search" inputmode="numeric" data-buscar="codigo" placeholder="Ej. 920010001" title="Muestra los pedidos que traen ese producto (con o sin ceros a la izquierda)" value="${esc(f.codigo||'')}"></div>`
    +mas+`<button class="btn" data-limpiar-sl title="Vuelve a la vista inicial">Restablecer</button></div>`);
+  sincCampos(el);
+}
+function sincCampos(el){   // morphdom cambia los atributos, no lo que el usuario dejó elegido o escrito: alinea cada campo con el filtro real
+  el.querySelectorAll('select').forEach(s=>{const o=s.querySelector('option[selected]')||s.options[0];if(o&&s.value!==o.value)s.value=o.value;});
+  el.querySelectorAll('input').forEach(i=>{if(i===document.activeElement)return;const v=i.getAttribute('value')||'';if(i.value!==v)i.value=v;});
 }
 function renderNav(){
   const it=[['pedidos','Pedidos VTEX'],['resumen','Resumen ejecutivo'],['diagnostico','Diagnóstico']];
