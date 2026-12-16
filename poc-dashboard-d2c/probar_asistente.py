@@ -160,6 +160,9 @@ prueba("la orden MELI se encuentra con y sin el prefijo MEL-",
        all(list(servicio._aplicar_filtros(dim, {"alcance": "todos", "buscar": q})["Sequence"]) == [_m["Sequence"]]
            for q in (_m["Order"], _m["Order"][4:])) and _m["Pedido_Cliente"] == _m["Order"][4:])
 prueba("el asistente reconoce el N° de pedido del cliente", p("estado del pedido " + _r["Pedido_Cliente"]).get("pedido", {}).get("sequence") == _r["Sequence"])
+from app.exportar import celda as _celda  # noqa: E402
+prueba("un N° largo (orden MELI de 16 digitos) se exporta como texto para que Excel no cambie el ultimo digito",
+       _celda("2000019980218434") == '="2000019980218434"' and _celda("4005263008") == "4005263008")
 csv_c, n_c = servicio.exportar_pedidos({"alcance": "todos"}, True)
 prueba("criticos: solo facturados en SAP y pendientes en VTEX", n_c == int((dim["Facturado Sin Despacho"] == "Facturado sin despacho").sum()) and n_c > 0)
 from app import exportar  # noqa: E402
