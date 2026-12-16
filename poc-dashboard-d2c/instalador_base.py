@@ -10,6 +10,8 @@ Como usarlo (no necesita permisos de administrador):
 Este mismo archivo sirve para ACTUALIZAR: vuelve a ejecutarlo y se reemplaza el
 codigo, pero tu archivo .env (credenciales) NO se toca.
 
+Novedades v4.5: filtros mas rapidos: los cambios seguidos se juntan en una sola consulta, las consultas viejas se descartan
+y el servidor sigue atendiendo mientras calcula. El periodo personalizado se puede cambiar varias veces sin quedar pegado.
 Novedades v4.4: los filtros ya no quedan "pegados": al combinar cliente y codigo SAP, al quitar una ficha o al Restablecer,
 cada campo muestra el filtro que realmente se aplica.
 Novedades v4.3: al exportar a CSV, los numeros largos (orden MELI 2000019980218434) quedan como texto: Excel ya no cambia
@@ -71,7 +73,7 @@ import webbrowser
 import zlib
 from pathlib import Path
 
-VERSION = "4.4"
+VERSION = "4.5"
 NOMBRE = "POC Dashboard D2C"
 SHA256 = "38674ec08467969b85fe4d5c0727a1fe30cd2d4577bc0a2b5b9419a53a984914"
 

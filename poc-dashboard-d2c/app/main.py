@@ -180,8 +180,10 @@ async def api_dashboard(request: Request):
         filtros = {}
     if not isinstance(filtros, dict):
         filtros = {}
-    try:
-        return servicio.obtener(filtros)
+    pestana = str(filtros.pop("pestana", "") or "")[:40]
+    n = filtros.pop("n", None)
+    try:   # en otro hilo: mientras calcula, el servidor sigue atendiendo (aviso de pedidos nuevos, ventas, chat)
+        return await run_in_threadpool(servicio.obtener, filtros, pestana, n if isinstance(n, int) else None)
     except Exception as e:  # noqa: BLE001
         return _error(e)
 

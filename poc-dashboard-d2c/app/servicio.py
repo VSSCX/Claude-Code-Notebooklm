@@ -851,8 +851,34 @@ def lineas_todas():
     return dim, hoy, df, info
 
 
-def obtener(filtros: dict | None = None) -> dict:
-    return construir(filtros or {})
+_ULTIMA: dict = {}                       # pestaña del navegador -> N° de su ultima consulta
+_ULTIMA_LOCK = threading.Lock()
+_ARMADO = threading.Lock()               # una consulta del tablero a la vez: las viejas ceden el turno a la ultima
+_RES: dict = {}                          # resultados recientes (volver a un filtro ya visto es instantaneo)
+
+
+def obtener(filtros: dict | None = None, pestana: str = "", n: int | None = None) -> dict:
+    """Tablero con esos filtros. Si la misma pestaña ya pidio otra cosa despues (el usuario siguio cambiando filtros),
+    esta consulta se descarta sin calcular: asi una fila de cambios rapidos no hace esperar a la ultima."""
+    filtros = dict(filtros or {})
+    if pestana and isinstance(n, int):
+        with _ULTIMA_LOCK:
+            _ULTIMA[pestana] = max(_ULTIMA.get(pestana, 0), n)
+            if len(_ULTIMA) > 500:
+                _ULTIMA.clear()
+                _ULTIMA[pestana] = n
+    with _ARMADO:
+        if pestana and isinstance(n, int) and _ULTIMA.get(pestana, 0) > n:
+            return {"obsoleto": True}
+        _snapshot()
+        llave = (_CACHE["version"], int(time.time() // 30), repr(sorted(filtros.items(), key=lambda kv: kv[0])))
+        if llave in _RES:
+            return _RES[llave]
+        res = construir(filtros)
+        if len(_RES) > 48:
+            _RES.clear()
+        _RES[llave] = res
+        return res
 
 
 def diagnostico() -> dict:

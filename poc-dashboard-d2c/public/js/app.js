@@ -137,7 +137,11 @@ document.addEventListener('change',ev=>{
   const bo=ev.target.closest('[data-bodega]');if(bo){S.filtros.bodega=bo.value==='__base'?[...BASE]:bo.value==='__todas'?[]:[bo.value];cargar();return;}
   const ac=ev.target.closest('[data-alcance]');if(ac){S.filtros.alcance=ac.value;cargar();return;}
   const pr=ev.target.closest('[data-per]');if(pr){S.per=pr.value;sincPer();renderSlicers();cargar();return;}
-  const fe=ev.target.closest('[data-fecha]');if(fe){S.per='custom';S.filtros[fe.dataset.fecha==='ini'?'fecha_ini':'fecha_fin']=fe.value||null;cargar();}
+  const fe=ev.target.closest('[data-fecha]');if(fe){
+    const v=fe.value||null;if(v&&!/^20\d\d-\d\d-\d\d$/.test(v))return;   // fecha a medio escribir (año 0002, 0020…): se espera a que esté completa
+    const ini=fe.dataset.fecha==='ini',F=S.filtros;S.per='custom';F[ini?'fecha_ini':'fecha_fin']=v;
+    if(F.fecha_ini&&F.fecha_fin&&F.fecha_ini>F.fecha_fin){if(ini)F.fecha_fin=F.fecha_ini;else F.fecha_ini=F.fecha_fin;renderSlicers();}   // la otra fecha sigue a la que se acaba de elegir
+    cargar();}
 });
 let _t=null;
 document.addEventListener('input',ev=>{

@@ -57,14 +57,24 @@ function cuerpoFiltros(){   // los filtros tal como se mandan al servidor (los u
   if(body.buscar){body.alcance='todos';body.bodega=[];body.fecha_ini=null;body.fecha_fin=null;}   // una busqueda puntual ignora el alcance, la bodega y el periodo
   return body;
 }
-async function cargar(){
+const PESTANA=Math.random().toString(36).slice(2,12);   // identifica esta pestaña ante el servidor (descarta sus consultas viejas)
+let _carga=null,_espera=[],_ctl=null;
+function cargar(){   // agrupa los cambios seguidos (fechas, clics rápidos) en una sola consulta con el último estado
+  $('#shell').classList.add('loading');
+  clearTimeout(_carga);
+  return new Promise(res=>{_espera.push(res);_carga=setTimeout(()=>{const w=_espera;_espera=[];cargarYa().finally(()=>w.forEach(f=>f()));},150);});
+}
+async function cargarYa(){
   sincPer();
   const id=++S.req; $('#shell').classList.add('loading');
+  if(_ctl)_ctl.abort();                        // la consulta anterior ya no sirve: se corta y libera la conexión
+  const ctl=_ctl=new AbortController();
   const body=cuerpoFiltros();
   body.orden_det=S.orden.det;body.orden_crit=S.orden.crit;   // el orden se aplica en el servidor sobre TODO el conjunto
+  body.pestana=PESTANA;body.n=id;
   try{
-    const r=await fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    const j=await r.json(); if(id!==S.req)return;
+    const r=await fetch('/api/dashboard',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:ctl.signal});
+    const j=await r.json(); if(id!==S.req||j.obsoleto)return;
     $('#shell').classList.remove('loading');
     if(j.error&&!j.kpi){S.err=j.error;render();return;}
     avisarLlegadas(j);
@@ -73,7 +83,7 @@ async function cargar(){
     render();
     cargarVentas();
   }catch(e){
-    if(id!==S.req)return; $('#shell').classList.remove('loading');
+    if(id!==S.req||e.name==='AbortError')return; $('#shell').classList.remove('loading');
     S.err='No hay conexión con el servidor. ¿Está corriendo el dashboard (run.bat)?';render();
   }
 }

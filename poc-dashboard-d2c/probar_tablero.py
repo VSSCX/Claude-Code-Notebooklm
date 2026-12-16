@@ -143,6 +143,19 @@ try:
         prueba("escribir de nuevo no se suma al texto anterior", esperar(f"S.filtros.codigo==='{cod}'"))
         pg.click("[data-limpiar-sl]"); esperar(f"S.data.n_filtrado=={n0}")
 
+        print("Período personalizado: cambiar fechas varias veces y volver")
+        def cuenta_ok():
+            esperar("!document.querySelector('#shell').classList.contains('loading')")
+            pg.wait_for_timeout(300)
+            return n() == len(servicio._aplicar_filtros(servicio._snapshot()[0], pg.evaluate("cuerpoFiltros()")))
+        pg.select_option("#sl-per", "custom"); pg.wait_for_selector("#sl-ini")
+        pg.fill("#sl-ini", "2026-07-20"); pg.fill("#sl-fin", "2026-07-25")
+        prueba("un rango personalizado filtra", esperar("S.filtros.fecha_ini==='2026-07-20'&&S.filtros.fecha_fin==='2026-07-25'") and cuenta_ok())
+        pg.fill("#sl-ini", "2026-08-01"); pg.fill("#sl-fin", "2026-08-05")
+        prueba("cambiar a otro rango se aplica (no queda el anterior)", esperar("S.filtros.fecha_ini==='2026-08-01'&&S.filtros.fecha_fin==='2026-08-05'") and cuenta_ok())
+        pg.click("[data-limpiar-sl]")
+        prueba("Restablecer quita el rango y vuelve al total", esperar(f"S.data.n_filtrado=={n0}&&S.per==='auto'") and pg.locator("#sl-ini").count() == 0)
+
         print("Resumen ejecutivo")
         pg.click("[data-go='resumen']")
         esperar("S.view==='resumen'&&document.getElementById('cComp')&&charts.cClas")
