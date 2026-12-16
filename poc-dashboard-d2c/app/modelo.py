@@ -26,6 +26,9 @@ def construir(orders: pd.DataFrame, order_items: pd.DataFrame, sap: pd.DataFrame
     o["Creation_Date"] = pd.to_datetime(o["Creation_Date"])
     o["Shipping_Estimate_Date"] = pd.to_datetime(o.get("Shipping_Estimate_Date"))
     o["Sequence"] = o["Sequence"].astype(str).str.strip()
+    if "Pedido_Cliente" not in o.columns:                       # N° de pedido del cliente/marketplace (puede no venir)
+        o["Pedido_Cliente"] = ""
+    o["Pedido_Cliente"] = o["Pedido_Cliente"].fillna("").astype(str).str.strip().replace({"None": "", "nan": ""})
 
     sap = sap.copy()
     sap["OC"] = sap["OrdenCompra"].astype(str).str.strip()
@@ -38,7 +41,7 @@ def construir(orders: pd.DataFrame, order_items: pd.DataFrame, sap: pd.DataFrame
     # ---- Dim Pedidos = DISTINCT de Orders sobre las 10 columnas del modelo ----
     dim = o[["Order", "Sequence", "Creation_Date", "Status", "SalesChannelName",
              "Total_Value", "SLA_Type", "warehouse", "Unidades",
-             "Shipping_Estimate_Date"]].drop_duplicates().reset_index(drop=True)
+             "Shipping_Estimate_Date", "Pedido_Cliente"]].drop_duplicates().reset_index(drop=True)
 
     # ---- Cruce con SAP Ingresos: ventana [-1, +15] dias respecto de la fecha de creacion ----
     sapx = sap[["OC", "Fecha_Pedido", "Pedido"]].copy()

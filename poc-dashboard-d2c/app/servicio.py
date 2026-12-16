@@ -216,7 +216,7 @@ def _recargar(forzar: bool = False):
         for s in [s for s, t in _PRIMERA_VEZ.items() if ahora - t > 3600]:
             _PRIMERA_VEZ.pop(s, None)
         _CACHE.update(ts=ahora, dim=dim, hoy=hoy, ref=ref, version=ver, error=None, stock=stock,
-                      consulta=time.strftime("%H:%M:%S"), ultimo_pedido=ultimo)
+                      consulta=time.strftime("%H:%M:%S"), ultimo_pedido=ultimo, codigos=_codigos_por_pedido(items))
         if settings.fuente_snapshot:
             _CACHE["firma"] = _firma()
             _CACHE["consulta"] = "paquete " + str((_CACHE.get("manifiesto") or {}).get("creado_utc", ""))
@@ -337,6 +337,30 @@ def _sel_mes(f: dict) -> bool:
 _CLAS_SEQ: dict = {"version": None, "d": {}}
 
 
+def _codigos_por_pedido(items: pd.DataFrame) -> pd.DataFrame:
+    """Sequence y codigo SAP de cada linea (sin ceros a la izquierda), para buscar pedidos por codigo de producto."""
+    col = settings.item_col_sku or "Reference_Code"
+    if items is None or col not in getattr(items, "columns", []) or "Sequence" not in items.columns:
+        return pd.DataFrame({"Sequence": pd.Series(dtype=str), "cod": pd.Series(dtype=str)})
+    t = pd.DataFrame({"Sequence": items["Sequence"].astype(str).str.strip(), "cod": skus.limpiar(items[col]).str.upper()})
+    return t.drop_duplicates().reset_index(drop=True)
+
+
+def _mascara_busqueda(d: pd.DataFrame, q: str) -> pd.Series:
+    """Busca en Sequence, Order (id VTEX), Pedido SAP, N° de pedido del cliente (marketplace) y codigo SAP del producto."""
+    m = pd.Series(False, index=d.index)
+    for c in ("Sequence", "Order", "Pedido SAP", "Pedido_Cliente"):
+        if c in d.columns:
+            m |= d[c].astype(str).str.contains(q, case=False, regex=False, na=False)
+    cods = _CACHE.get("codigos")
+    qc = q.strip().upper().lstrip("0")
+    if cods is not None and len(qc) >= 4:                    # codigo SAP: exacto o parte (desde 4 caracteres, para no traer todo)
+        seqs = set(cods.loc[cods["cod"].str.contains(qc, regex=False, na=False), "Sequence"])
+        if seqs:
+            m |= d["Sequence"].isin(seqs)
+    return m
+
+
 def secuencias_clasif2(nombres) -> set:
     """Sequence de los pedidos con al menos un producto de esas clasificaciones 2 (maestra de productos x lineas), por version de datos."""
     from . import maestra
@@ -418,10 +442,7 @@ def _aplicar_filtros(dim: pd.DataFrame, f: dict) -> pd.DataFrame:
         d = d[d["Estado Pedido"].isin(f["estado_ped"])]
     q = str(f.get("buscar") or "").strip()
     if q:
-        m = (d["Sequence"].astype(str).str.contains(q, case=False, regex=False, na=False)
-             | d["Order"].astype(str).str.contains(q, case=False, regex=False, na=False)
-             | d["Pedido SAP"].astype(str).str.contains(q, case=False, regex=False, na=False))
-        d = d[m]
+        d = d[_mascara_busqueda(d, q)]
     if f.get("fecha_ini"):
         d = d[d["Creation_Date"] >= pd.Timestamp(f["fecha_ini"])]
     if f.get("fecha_fin"):
@@ -704,7 +725,8 @@ def detalle_pedido(sequence: str) -> dict | None:
     cab = {"sequence": sq, "orden": r["Order"], "estado": r["Estado Pedido"], "status": r["Status"], "canal": r["Canal"],
            "cliente": r["SalesChannelName"], "sla": r["SLA_Type"], "warehouse": r["warehouse"],
            "fecha": r["Creation_Date"].strftime("%Y-%m-%d"), "sed": sed.strftime("%Y-%m-%d") if pd.notna(sed) else "",
-           "pedido_sap": r["Pedido SAP"], "monto": float(r["Total_Value"] or 0), "unidades": float(r["Unidades"] or 0),
+           "pedido_sap": r["Pedido SAP"], "pedido_cliente": r.get("Pedido_Cliente") or "",
+           "monto": float(r["Total_Value"] or 0), "unidades": float(r["Unidades"] or 0),
            "causa": r.get("Causa Pendiente") if r["Status"] == "ready-for-handling" and r["Estado Ingreso"] == "Ingresado" else None}
     out = {"pedido": cab, "lineas": [], "aviso": None, "columnas": []}
     try:
@@ -749,7 +771,7 @@ def estado_stock() -> dict:
 
 COLS_EXPORT = [("Sequence", "Sequence"), ("Order", "Orden VTEX"), ("Creation_Date", "Creación"), ("Estado Pedido", "Estado"), ("Status", "Status VTEX"),
                ("Canal", "Canal"), ("SalesChannelName", "Cliente"), ("SLA_Type", "SLA Type"), ("warehouse", "Bodega"),
-               ("Shipping_Estimate_Date", "Entrega estimada"), ("Pedido SAP", "Pedido SAP"), ("Unidades", "Unidades"), ("Total_Value", "Monto"),
+               ("Shipping_Estimate_Date", "Entrega estimada"), ("Pedido SAP", "Pedido SAP"), ("Pedido_Cliente", "Pedido cliente"), ("Unidades", "Unidades"), ("Total_Value", "Monto"),
                ("Causa Pendiente", "Causa pendiente"), ("Dias Facturado Pendiente", "Días facturado pendiente")]
 
 
@@ -831,4 +853,6 @@ def diagnostico() -> dict:
                              "modelo_seg": _PROG["modelo"]},
             "datos_de_las": _CACHE["consulta"], "pedidos_en_memoria": None if _CACHE["dim"] is None else int(len(_CACHE["dim"])),
             "deteccion_rapida": {"error": _MON["error"], "revisado_hace_seg": int(time.time() - _MON["ultima_ok"]) if _MON["ultima_ok"] else None},
-            "recargas_completas": _MON["cargas"], "stock": estado_stock()}
+            "recargas_completas": _MON["cargas"], "stock": estado_stock(),
+            "pedido_cliente": {"columna": settings.col_pedido_cliente or queries._PCLI["col"],
+                               "columnas_orders": queries._PCLI["columnas"][:80]}}

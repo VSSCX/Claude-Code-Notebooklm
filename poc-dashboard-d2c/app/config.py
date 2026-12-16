@@ -56,6 +56,7 @@ class Settings:
     item_col_precio: str = os.getenv("ITEM_COL_PRECIO", "").strip()     # precio unitario
     item_col_monto: str = os.getenv("ITEM_COL_MONTO", "").strip()       # monto de la linea (si no hay precio unitario)
     item_col_sku: str = os.getenv("ITEM_COL_SKU", "").strip()           # codigo SAP (por defecto Reference_Code)
+    col_pedido_cliente: str = os.getenv("VTEX_COL_PEDIDO_CLIENTE", "").strip()   # columna de Orders con el N° de pedido del marketplace (se detecta sola si se deja vacio)
     item_precio_centavos: str = os.getenv("ITEM_PRECIO_CENTAVOS", "auto").strip().lower()   # auto | 1 | 0 (VTEX suele guardar en centavos)
 
     # --- Maestra de productos (clasificacion 2 y producto por codigo SAP), para el grafico de ventas por Clasif2 ---

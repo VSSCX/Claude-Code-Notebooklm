@@ -108,10 +108,18 @@ def agregar_pedido() -> dict:
         orden = {"Order": orden_id, "Sequence": seq, "Creation_Date": HOY, "Record_Date": HOY,
                  "Creation_DateTime": creado, "Status": "ready-for-handling", "Total_Value": monto,
                  "SalesChannel": 8, "SalesChannelName": canal, "SLA_Type": sla, "warehouse": wh,
-                 "Unidades": unid, "Lineas": len(lineas), "Shipping_Estimate_Date": sed}
+                 "Unidades": unid, "Lineas": len(lineas), "Shipping_Estimate_Date": sed,
+                 "Pedido_Cliente": pedido_cliente(canal, seq)}
         stock = []
         _EXTRAS.append((orden, lineas, stock))
         return {"sequence": seq, "canal": canal, "hora": creado.strftime("%H:%M:%S")}
+
+
+def pedido_cliente(canal: str, seq) -> str:
+    """N° de pedido del marketplace (como el N° de venta de MELI); la tienda propia no tiene."""
+    n = int(seq)
+    return {"MELI": str(2000016000000000 + n * 7), "Falabella": str(3100000000 + n), "Ripley": f"RIP{n}",
+            "Paris": f"PAR-{n}", "Walmart": str(9000000000 + n), "Hites": f"H{n}"}.get(canal, "")
 
 
 def datos_demo():
@@ -144,7 +152,7 @@ def datos_demo():
                 "Order": f"MEL-{seq}", "Sequence": s, "Creation_Date": f, "Record_Date": f,
                 "Creation_DateTime": hora, "Status": status, "Total_Value": monto, "SalesChannel": 8,
                 "SalesChannelName": canal, "SLA_Type": sla, "warehouse": wh, "Unidades": unid,
-                "Lineas": len(lineas), "Shipping_Estimate_Date": sed})
+                "Lineas": len(lineas), "Shipping_Estimate_Date": sed, "Pedido_Cliente": pedido_cliente(canal, s)})
             items.extend(lineas)
             ingresa = not caido and not reciente and R.random() < 0.9      # el pedido entra a SAP completo (todas sus lineas)
             for k, l in enumerate(lineas if ingresa else []):

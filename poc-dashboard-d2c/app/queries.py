@@ -24,11 +24,40 @@ def _fv() -> str:
 # ---------------------------------------------------------------------------
 # Orders (VTEX) — cabecera con SLA/warehouse a nivel pedido y huso corregido
 # ---------------------------------------------------------------------------
+# Columna de Orders con el numero de pedido del cliente/marketplace (por ejemplo el N° de venta de MELI 2000016557412477).
+# Se toma de VTEX_COL_PEDIDO_CLIENTE o se busca entre los nombres habituales; si no existe, el pedido se sigue
+# encontrando por Order (el id de VTEX, que en los marketplaces suele incluir ese numero).
+_PCLI_CANDIDATAS = ("marketplaceorderid", "marketplaceorder", "orderidmarketplace", "ordermarketplaceid", "idmarketplace",
+                    "externalorderid", "externalorder", "externalid", "clientorderid", "customerorderid", "pedidocliente",
+                    "ordencliente", "numeropedidocliente", "nropedidocliente", "originorderid", "sellerorderid", "purchaseorderid")
+_PCLI: dict = {"hecho": False, "col": None, "columnas": []}
+
+
+def col_pedido_cliente() -> str | None:
+    """Nombre (ya validado) de la columna de Orders con el N° de pedido del cliente, o None."""
+    if settings.col_pedido_cliente:
+        c = settings.col_pedido_cliente
+        if not re.fullmatch(r"[A-Za-z0-9_]+", c):
+            raise ValueError("VTEX_COL_PEDIDO_CLIENTE solo admite letras, numeros y guion bajo")
+        return c
+    if not _PCLI["hecho"]:
+        try:
+            cols = [str(x) for x in leer_vtex("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME='Orders'")["COLUMN_NAME"]]
+        except Exception:  # noqa: BLE001
+            cols = []
+        norm = {re.sub(r"[^a-z0-9]", "", c.lower()): c for c in cols}
+        col = next((norm[k] for k in _PCLI_CANDIDATAS if k in norm), None)
+        _PCLI.update(hecho=True, columnas=cols, col=col if col and re.fullmatch(r"[A-Za-z0-9_]+", col) else None)
+    return _PCLI["col"]
+
+
 def q_orders() -> pd.DataFrame:
     fv = _fv()
+    pc = col_pedido_cliente()
+    pc_o = f",CAST([{pc}] AS nvarchar(64)) AS Pedido_Cliente" if pc else ",CAST(NULL AS nvarchar(64)) AS Pedido_Cliente"
     sql = f"""
     WITH O AS (
-        SELECT [Order],[Sequence],[Status],[Total_Value],[SalesChannel],
+        SELECT [Order],[Sequence],[Status],[Total_Value],[SalesChannel]{pc_o},
             CAST(CAST([Creation_Date] AS datetime2) AT TIME ZONE 'UTC'
                  AT TIME ZONE 'Pacific SA Standard Time' AS datetime2) AS Creation_CL,
             CAST(CAST([Record_Date] AS datetime2) AT TIME ZONE 'UTC'
@@ -37,7 +66,7 @@ def q_orders() -> pd.DataFrame:
         WHERE [Country]='CH'
           AND [Creation_Date] >= DATEADD(day,-1,CAST('{fv}' AS DATE))   -- pre-filtro (usa indice, evita convertir todo el historial)
     )
-    SELECT o.[Order], o.[Sequence],
+    SELECT o.[Order], o.[Sequence], o.Pedido_Cliente,
         CAST(o.Creation_CL AS DATE) AS Creation_Date,
         CAST(o.Record_CL   AS DATE) AS Record_Date,
         o.Creation_CL AS Creation_DateTime,

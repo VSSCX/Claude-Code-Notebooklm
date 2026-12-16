@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 
 PUERTO = 8791
 URL = f"http://127.0.0.1:{PUERTO}/"
-CROMO = next((p for p in ("/opt/pw-browsers/chromium-1194/chrome-linux/chrome", "/opt/pw-browsers/chromium/chrome-linux/chrome") if os.path.exists(p)), None)
+CROMO = next((p for p in ("/opt/pw-browsers/chromium-1194/chrome-linux/chrome", "/opt/pw-browsers/chromium/chrome-linux/chrome", "/opt/pw-browsers/chromium") if os.path.exists(p)), None)
 fallos = []
 
 

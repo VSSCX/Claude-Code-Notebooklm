@@ -35,7 +35,7 @@ function renderSlicers(){
   const etqPer=pe==='mes'?'mes en curso':pe==='mes_ant'?'mes anterior':pe==='30'?'últimos 30 días':pe==='todo'?'todo el período':(f.fecha_ini===f.fecha_fin?fd(f.fecha_ini):fd(f.fecha_ini)+' a '+fd(f.fecha_fin));
   const fsum=`<div class="fsum"><span class="cap">Filtros</span> ${['Creación: '+etqPer,...act].map(esc).join(', ')}${!act.length&&S.view==='pedidos'&&f.alcance==='abiertos'?', pedidos en seguimiento':''}</div>`;
   morph(el,`<button class="btn fbtn" data-ftoggle aria-expanded="${!!S.fa}">Filtros${act.length?` (${act.length})`:''}${ico(S.fa?'arriba':'abajo',14)}</button>`+fsum+`<div class="fgrid ${S.fa?'open':''}">`+sel('canal','Canal',o.canal)+sel('cliente','Cliente',o.cliente)+bodega+periodo+fechas
-   +`<div class="sl q"><label for="sl-q">Buscar pedido</label><input id="sl-q" name="buscar" autocomplete="off" spellcheck="false" type="search" data-buscar placeholder="Sequence o SAP…" value="${esc(f.buscar)}"></div>`
+   +`<div class="sl q"><label for="sl-q">Buscar pedido</label><input id="sl-q" name="buscar" autocomplete="off" spellcheck="false" type="search" data-buscar placeholder="Pedido, SAP, cliente o código…" title="Busca por Sequence, pedido SAP, N° de pedido del cliente (ej. venta MELI) o código SAP del producto" value="${esc(f.buscar)}"></div>`
    +mas+`<button class="btn" data-limpiar-sl title="Vuelve a la vista inicial">Restablecer</button></div>`);
 }
 function renderNav(){

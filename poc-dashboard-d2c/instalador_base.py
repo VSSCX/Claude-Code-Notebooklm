@@ -10,6 +10,8 @@ Como usarlo (no necesita permisos de administrador):
 Este mismo archivo sirve para ACTUALIZAR: vuelve a ejecutarlo y se reemplaza el
 codigo, pero tu archivo .env (credenciales) NO se toca.
 
+Novedades v4.1: el buscador encuentra pedidos por el N° de pedido del cliente (ej. venta MELI 2000016557412477) y por codigo SAP
+del producto; el detalle y el CSV muestran el pedido del cliente (la columna se detecta sola o se indica en VTEX_COL_PEDIDO_CLIENTE).
 Novedades v4.0: tablero rediseñado e interactivo. Todo grafico filtra toda la pestaña (clasificacion, cliente, SLA, causa, dia de
 entrega); las fichas de filtros activos se quitan con una x; grafico de entrega estimada con los estados Integrado - En proceso (On time),
 Integrado - Atrasado (Out time) y No Integrado - Pendiente; calendario de pedidos por dia; alertas con nombres claros.
@@ -62,7 +64,7 @@ import webbrowser
 import zlib
 from pathlib import Path
 
-VERSION = "4.0"
+VERSION = "4.1"
 NOMBRE = "POC Dashboard D2C"
 SHA256 = "38674ec08467969b85fe4d5c0727a1fe30cd2d4577bc0a2b5b9419a53a984914"
 

@@ -53,7 +53,7 @@ function renderDrawer(abrir){
     const hecho=(k,v)=>`<div><dt>${k}</dt><dd>${v}</dd></div>`;
     cuerpo=`<div class="dr-tags">${pill(p.estado)}<span class="tag">${esc(p.status)}</span>${p.causa?`<span class="tag a">${esc(p.causa)}</span>`:''}</div>
       <dl class="dr-facts">${hecho('Cliente',esc(p.cliente)+' <small>'+esc(p.canal)+'</small>')}${hecho('Monto del pedido','<b>'+peso(p.monto)+'</b>')}${hecho('Creación',fd(p.fecha))}${hecho('Entrega est.',fd(p.sed))}
-      ${hecho('SLA Type',esc(p.sla))}${hecho('Bodega',esc(p.warehouse))}${hecho('Pedido SAP','<span class="code">'+esc(p.pedido_sap||'Sin ingresar a SAP')+'</span>')}${hecho('Unidades',fmt(p.unidades))}</dl>
+      ${hecho('SLA Type',esc(p.sla))}${hecho('Bodega',esc(p.warehouse))}${hecho('Pedido SAP','<span class="code">'+esc(p.pedido_sap||'Sin ingresar a SAP')+'</span>')}${p.pedido_cliente?hecho('Pedido cliente','<span class="code">'+esc(p.pedido_cliente)+'</span>'):''}${hecho('Unidades',fmt(p.unidades))}</dl>
       <h3 class="dr-sec">Líneas del pedido</h3>${drLineas(d.data)}
       ${d.data.aviso?`<p class="aviso-inline">${ico('alerta',16)}<span>${esc(d.data.aviso)}</span></p>`:''}`;
   }

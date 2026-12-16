@@ -146,7 +146,16 @@ fil = csv_p.lstrip("\ufeff").strip().split("\r\n")
 esp_n = int(((dim["SalesChannelName"] == "MELI") & (dim["Creation_Date"] >= "2026-08-01") & (dim["Creation_Date"] <= "2026-08-11")).sum())
 prueba("exporta TODOS los pedidos del filtro (no solo las 500 filas de la tabla)", n_p == esp_n and len(fil) == esp_n + 1 and esp_n > 500, f"{n_p} vs {esp_n}")
 prueba("encabezados y suma del monto correctos", fil[0].startswith("Sequence;Orden VTEX;Creación;Estado") and
-       cerca(sum(float(x.split(";")[12]) for x in fil[1:]), dim[(dim["SalesChannelName"] == "MELI") & (dim["Creation_Date"] >= "2026-08-01") & (dim["Creation_Date"] <= "2026-08-11")]["Total_Value"].sum()))
+       cerca(sum(float(x.split(";")[fil[0].split(";").index("Monto")]) for x in fil[1:]), dim[(dim["SalesChannelName"] == "MELI") & (dim["Creation_Date"] >= "2026-08-01") & (dim["Creation_Date"] <= "2026-08-11")]["Total_Value"].sum()))
+print("Buscar por N° de pedido del cliente y por codigo SAP")
+_r = dim[dim["Pedido_Cliente"] != ""].iloc[3]
+prueba("el N° de pedido del cliente (ej. venta MELI) encuentra su pedido",
+       list(servicio._aplicar_filtros(dim, {"alcance": "todos", "buscar": _r["Pedido_Cliente"]})["Sequence"]) == [_r["Sequence"]])
+_c = servicio._CACHE["codigos"]; _cod = _c[_c["Sequence"] == _r["Sequence"]]["cod"].iloc[0]
+_f = servicio._aplicar_filtros(dim, {"alcance": "todos", "buscar": "000" + _cod})
+prueba("el codigo SAP del producto (con o sin ceros) trae los pedidos que lo incluyen",
+       _r["Sequence"] in set(_f["Sequence"]) and len(_f) == _c[_c["cod"].str.contains(_cod, regex=False)]["Sequence"].nunique())
+prueba("el asistente reconoce el N° de pedido del cliente", p("estado del pedido " + _r["Pedido_Cliente"]).get("pedido", {}).get("sequence") == _r["Sequence"])
 csv_c, n_c = servicio.exportar_pedidos({"alcance": "todos"}, True)
 prueba("criticos: solo facturados en SAP y pendientes en VTEX", n_c == int((dim["Facturado Sin Despacho"] == "Facturado sin despacho").sum()) and n_c > 0)
 from app import exportar  # noqa: E402

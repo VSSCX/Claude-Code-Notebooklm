@@ -271,6 +271,10 @@ def _pedido_o_sku(X: Texto, dim: pd.DataFrame, plan: dict) -> None:
         for n in str(ps).split("|"):
             if n.strip():
                 sap[n.strip()] = sq
+    if "Pedido_Cliente" in dim.columns:                           # N° de pedido del cliente/marketplace (ej. venta MELI 2000016557412477)
+        cli = {str(c).strip(): sq for sq, c in zip(dim["Sequence"], dim["Pedido_Cliente"]) if str(c).strip()}
+    else:
+        cli = {}
     for i, (t, _, _) in enumerate(X.tok):
         if not t.isdigit():
             continue
@@ -278,6 +282,8 @@ def _pedido_o_sku(X: Texto, dim: pd.DataFrame, plan: dict) -> None:
             plan["pedido"], X.usado[i] = t, True
         elif len(t) >= 6 and t in sap:
             plan["pedido"], X.usado[i] = sap[t], True
+        elif len(t) >= 6 and t in cli:
+            plan["pedido"], X.usado[i] = cli[t], True
         elif len(t) == 9:
             plan["sku"], X.usado[i] = t, True
 
