@@ -501,12 +501,15 @@ def asignar_interlocutor(entrega: str, funcion: str, codigo: str, ensayo: bool =
 # Todo el proceso
 # ----------------------------------------------------------------------------------------------------------------------
 def procesar(p: PedidoFF, ensayo: bool = True, desde: str = "pedido", pedido_sap: str = "", entrega: str = "",
-             ses=None, avance=None) -> ResultadoFF:
+             ses=None, avance=None, al_avanzar=None) -> ResultadoFF:
     """Corre las etapas en orden y se detiene en la primera que falle.
 
     `desde` permite retomar (pedido, entrega, interlocutor, grupo) con los números que ya existen en SAP: así, si algo falla a la
     mitad, no se crea otro pedido. En ensayo solo se prueba la etapa pedido (sin grabar no hay números para seguir); para ensayar
-    una etapa posterior se indica `desde` con un pedido o una entrega reales."""
+    una etapa posterior se indica `desde` con un pedido o una entrega reales.
+
+    `al_avanzar(total)` se llama apenas termina bien cada etapa: quien registra el historial guarda ahí el número que SAP acaba de dar,
+    para que no se pierda si la etapa siguiente falla o se corta."""
     if desde not in ETAPAS:
         raise ValueError(f"Etapa desconocida: {desde}. Debe ser una de: {', '.join(ETAPAS)}.")
     avisa = avance or (lambda _t: None)
@@ -545,6 +548,8 @@ def procesar(p: PedidoFF, ensayo: bool = True, desde: str = "pedido", pedido_sap
         if not r.ok:
             total.ok = False
             return total
+        if al_avanzar is not None and not ensayo:
+            al_avanzar(total)
         if ensayo and etapa in ("pedido", "entrega") and etapa != etapas[-1]:
             total.ok = True                                             # sin grabar no hay número para seguir
             total.mensaje += (" Las etapas siguientes se ensayan con un número real: usa «desde» con el pedido o la entrega que ya existe."

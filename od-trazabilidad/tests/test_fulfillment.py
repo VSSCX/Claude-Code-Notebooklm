@@ -417,7 +417,7 @@ def test_api_plantilla_y_lectura(c):  # noqa: F811
 def test_api_crea_en_sap_con_ensayo_por_defecto_y_avisa_lo_ya_creado(c, monkeypatch):  # noqa: F811
     vistos = {}
 
-    def falso(p, ensayo=True, desde="pedido", pedido_sap="", entrega="", ses=None, avance=None):
+    def falso(p, ensayo=True, desde="pedido", pedido_sap="", entrega="", ses=None, avance=None, al_avanzar=None):
         vistos.update(ensayo=ensayo, desde=desde, lineas=len(p.lineas), pedido_sap=pedido_sap, entrega=entrega)
         if desde == "entrega":
             return sap_fulfillment.ResultadoFF(ok=False, pedido_sap=pedido_sap, etapa="entrega", mensaje="sin stock")
@@ -491,3 +491,102 @@ def test_cada_pedido_tiene_su_cubicaje_sin_pisar_el_cubicador_libre(c, tmp_path)
     assert not list(__import__("pathlib").Path(settings.visores_dir).glob("ff_pa1_*"))
     with SessionLocal() as s:
         assert s.get(Config, "cubicaje_ff_pa1") is None and s.get(Config, "cubicaje_ff_pb2") is not None
+
+
+# ---------------------------------------------------------------- historial
+def _historial(c):  # noqa: F811
+    return c.get("/api/fulfillment/historial").json()
+
+
+def _falso_procesar(monkeypatch, etapas_ok, falla=None, numeros=None):
+    """Un `procesar` que termina bien las etapas pedidas y avisa de cada una, como el real."""
+    numeros = numeros or {"pedido": "6000288360", "entrega": "8705817265", "grupo": "1426201"}
+
+    def falso(p, ensayo=True, desde="pedido", pedido_sap="", entrega="", ses=None, avance=None, al_avanzar=None):
+        total = sap_fulfillment.ResultadoFF(pedido_sap=pedido_sap, entrega=entrega)
+        for etapa in etapas_ok:
+            if etapa == "pedido":
+                total.pedido_sap = numeros["pedido"]
+            elif etapa == "entrega":
+                total.entrega = numeros["entrega"]
+            elif etapa == "grupo":
+                total.grupo = numeros["grupo"]
+            total.etapa, total.mensaje = etapa, f"{etapa} ok"
+            if al_avanzar:
+                al_avanzar(total)
+        if falla:
+            total.etapa, total.mensaje, total.ok = falla[0], falla[1], False
+            return total
+        total.ok = True
+        return total
+    monkeypatch.setattr(sap_fulfillment, "procesar", falso)
+
+
+def test_lo_que_se_crea_en_sap_queda_en_el_historial_y_el_ensayo_no(c, monkeypatch):  # noqa: F811
+    _falso_procesar(monkeypatch, ["pedido", "entrega", "interlocutor", "grupo"])
+    pedido = {**_pedido(2).a_dict(), "fecha": "2026-12-23"}
+    t = _esperar_job(c, c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": True}).json()["id"])
+    assert t["estado"] == "ok" and _historial(c) == []                                 # un ensayo no crea nada: nada que recordar
+    r = c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": False, "archivo": "ped_a.xlsx", "vehiculo": "rampla",
+                                             "cubicaje": "1 Rampla 53 · 61,0 %"}).json()
+    t = _esperar_job(c, r["id"])
+    assert t["estado"] == "ok" and r["historial_id"] == t["datos"]["historial_id"]
+    h = _historial(c)
+    assert len(h) == 1 and h[0]["estado"] == "completo" and (h[0]["pedido_sap"], h[0]["entrega"], h[0]["grupo"]) == ("6000288360", "8705817265", "1426201")
+    assert (h[0]["archivo"], h[0]["referencia"], h[0]["fecha"], h[0]["productos"], h[0]["unidades"]) == ("ped_a.xlsx", "PFULL 23.12 14:30", "23.12.2026", 2, 3)
+    assert h[0]["cubicaje"] == "1 Rampla 53 · 61,0 %"
+    d = c.get(f"/api/fulfillment/historial/{h[0]['id']}").json()
+    assert len(d["pedido"]["lineas"]) == 2 and d["pedido"]["fecha"] == "23.12.2026"      # con el pedido completo para retomarlo
+    assert c.delete(f"/api/fulfillment/historial/{h[0]['id']}").status_code == 409        # lo completado queda como registro
+    assert c.get("/api/fulfillment/historial/999").status_code == 404
+
+
+def test_un_pedido_cortado_a_la_mitad_conserva_sus_numeros_y_se_retoma_en_el_mismo_registro(c, monkeypatch):  # noqa: F811
+    pedido = {**_pedido(2).a_dict(), "fecha": "2026-12-23"}
+    _falso_procesar(monkeypatch, ["pedido"], falla=("entrega", "sin stock"))
+    r = c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": False}).json()
+    t = _esperar_job(c, r["id"])
+    assert t["estado"] == "error" and "Ya existe en SAP: pedido 6000288360" in t["error"]
+    h = _historial(c)
+    assert len(h) == 1 and h[0]["estado"] == "parcial" and h[0]["pedido_sap"] == "6000288360" and h[0]["etapa"] == "pedido" and "sin stock" in h[0]["mensaje"]
+    # se retoma desde la entrega con el mismo registro: no se duplica ni se pierde el número del pedido
+    _falso_procesar(monkeypatch, ["entrega", "interlocutor", "grupo"])
+    r2 = c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": False, "desde": "entrega", "pedido_sap": "6000288360",
+                                              "historial_id": r["historial_id"]}).json()
+    assert r2["historial_id"] == r["historial_id"] and _esperar_job(c, r2["id"])["estado"] == "ok"
+    h = _historial(c)
+    assert len(h) == 1 and h[0]["estado"] == "completo" and h[0]["pedido_sap"] == "6000288360" and h[0]["grupo"] == "1426201"
+
+
+def test_si_no_se_alcanzo_a_crear_nada_en_sap_no_queda_registro(c, monkeypatch):  # noqa: F811
+    pedido = {**_pedido(1).a_dict(), "fecha": "2026-12-23"}
+    _falso_procesar(monkeypatch, [], falla=("pedido", "SAP no está abierto"))
+    t = _esperar_job(c, c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": False}).json()["id"])
+    assert t["estado"] == "error" and _historial(c) == []
+    # una excepción a mitad de camino también guarda lo ya creado
+
+    def revienta(p, ensayo=True, desde="pedido", pedido_sap="", entrega="", ses=None, avance=None, al_avanzar=None):
+        total = sap_fulfillment.ResultadoFF(pedido_sap="6000288360", etapa="pedido")
+        al_avanzar(total)
+        raise RuntimeError("se cayó la conexión con SAP")
+    monkeypatch.setattr(sap_fulfillment, "procesar", revienta)
+    t = _esperar_job(c, c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": False}).json()["id"])
+    h = _historial(c)
+    assert t["estado"] == "error" and len(h) == 1 and h[0]["estado"] == "parcial" and h[0]["pedido_sap"] == "6000288360"
+    # un pedido parcial se puede quitar del historial
+    assert c.delete(f"/api/fulfillment/historial/{h[0]['id']}").status_code == 204 and _historial(c) == []
+
+
+def test_la_migracion_del_historial_crea_la_tabla_sin_tocar_lo_demas(tmp_path):
+    import sqlite3
+    from .test_migraciones import _alembic
+    base = tmp_path / "t.db"
+    _alembic(base, "0013")
+    con = sqlite3.connect(base)
+    assert not con.execute("select name from sqlite_master where name='pedidos_fulfillment'").fetchall()
+    con.close()
+    _alembic(base, "head")
+    con = sqlite3.connect(base)
+    cols = {r[1] for r in con.execute("pragma table_info(pedidos_fulfillment)")}
+    assert {"pedido_sap", "entrega", "grupo", "estado", "datos", "usuario"} <= cols
+    con.close()

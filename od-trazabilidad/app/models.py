@@ -224,6 +224,31 @@ class KitComponente(Base):
     kit: Mapped["Kit"] = relationship(back_populates="componentes")
 
 
+class PedidoFulfillment(Base):
+    """Historial de los pedidos Fulfillment creados en SAP: qué se subió, quién lo hizo y los números que SAP devolvió en cada etapa
+    (pedido de traslado, entrega, grupo). Un pedido que se cortó a la mitad queda «parcial», con lo ya creado, para retomarlo sin duplicar."""
+    __tablename__ = "pedidos_fulfillment"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cliente: Mapped[str] = mapped_column(Unicode(40), default="PARIS MKP")
+    archivo: Mapped[str] = mapped_column(Unicode(120), default="")
+    referencia: Mapped[str] = mapped_column(Unicode(80), default="")          # el texto del grupo de transporte
+    fecha: Mapped[str] = mapped_column(Unicode(10), default="")               # la del pedido, dd.mm.aaaa
+    vehiculo: Mapped[str] = mapped_column(Unicode(20), default="")
+    cubicaje: Mapped[str] = mapped_column(Unicode(200), default="")           # resumen: «1 Rampla 53 · 61,0 %»
+    productos: Mapped[int] = mapped_column(Integer, default=0)
+    unidades: Mapped[int] = mapped_column(Integer, default=0)
+    pedido_sap: Mapped[str] = mapped_column(Unicode(20), default="", index=True)
+    entrega: Mapped[str] = mapped_column(Unicode(20), default="", index=True)
+    grupo: Mapped[str] = mapped_column(Unicode(20), default="", index=True)
+    etapa: Mapped[str] = mapped_column(Unicode(20), default="")               # la última etapa que terminó bien
+    estado: Mapped[str] = mapped_column(Unicode(12), default="en_curso")      # en_curso | parcial | completo
+    mensaje: Mapped[str] = mapped_column(Unicode(400), default="")
+    usuario: Mapped[str] = mapped_column(Unicode(60), default="")
+    datos: Mapped[str] = mapped_column(UnicodeText, default="")               # el pedido completo (JSON), para retomarlo
+    creado: Mapped[datetime] = mapped_column(DateTime, default=ahora, index=True)
+    actualizado: Mapped[datetime] = mapped_column(DateTime, default=ahora)
+
+
 class Config(Base):
     __tablename__ = "config"
     clave: Mapped[str] = mapped_column(Unicode(50), primary_key=True)

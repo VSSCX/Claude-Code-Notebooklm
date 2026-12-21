@@ -1530,3 +1530,6 @@ tr.etq-dif td{background:var(--warn-soft)}
 .ff-3d{display:flex;flex-direction:column;gap:8px}
 .ff-3d .visor-caja{flex:none;height:460px}
 .ff-ped .fgrid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.ff-filtro{min-width:240px;max-width:100%}
+.ff-acc{white-space:nowrap}
+.ff-acc .btn+.btn{margin-left:6px}

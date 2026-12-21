@@ -6,13 +6,22 @@
 
 const FF_ETAPAS = [['pedido', 'Pedido de traslado (ME21N)'], ['entrega', 'Entrega (VL10B)'], ['interlocutor', 'Interlocutor (VL02N)'], ['grupo', 'Grupo (VL06)']];
 const FF_FIJOS = [['Cliente', 'PARIS MKP'], ['Lote', 'LOTE1'], ['Almacén procedencia', 'EC01'], ['Almacén destino', 'MKPA'], ['Centro', 'CE02'], ['Interlocutor', 'AG · PTC02']];
-UI.ff = {pedidos: [], abierto: null, seq: 0, leyendo: false, error: ''};
+const FF_SIGUIENTE = {'': 'pedido', pedido: 'entrega', entrega: 'interlocutor', interlocutor: 'grupo'};      // la etapa que sigue a la última que terminó bien
+UI.ff = {pedidos: [], abierto: null, seq: 0, leyendo: false, error: '', hist: {lista: [], cargado: false, cargando: false, q: '', error: ''}};
 
 const ffPedido = id => UI.ff.pedidos.find(p => p.id === id);
 const ffUnidades = p => p.pedido.lineas.reduce((a, l) => a + (+l.qty || 0), 0);
+/* El cubicaje de un pedido en una línea, para el historial: «1 Rampla 53 · 61,0 %» */
+function ffCubTexto(p){
+  const c = p.cub; if (!c || !(c.camiones || []).length) return '';
+  const tipos = {}; c.camiones.forEach(x => { tipos[x.tipo] = (tipos[x.tipo] || 0) + 1; });
+  const ocup = Math.max(0, ...(c.filas || []).map(f => f.ocup_acum || 0));
+  return `${Object.entries(tipos).map(([t, n]) => `${n} ${t}`).join(' + ')} · ${pctCub(ocup)}`;
+}
 const ffEnCurso = () => !!(UI.job && UI.job.estado === 'en_curso');
 /* Lo que falta para crear en SAP: la fecha y la referencia (las ingresa quien carga el pedido), y los números de lo que ya existe al retomar */
 function ffFalta(p){
+  if (p.terminado) return 'Pedido completo: ya está creado en SAP';          // otro clic crearía todo de nuevo
   if (p.errores.length) return 'Corrige la planilla';
   if (p.desde === 'pedido' && !p.fecha) return 'Falta la fecha del pedido';
   if (['pedido', 'grupo'].includes(p.desde) && !p.referencia.trim()) return 'Falta la referencia';
@@ -68,7 +77,7 @@ function ffTarjeta(p, n){
       ${ffVisor(p)}
       <details><summary class="small muted">Ver productos</summary><div class="tabla-larga"><table class="tbl"><thead><tr><th>SKU</th><th class="n">Cantidad</th><th>Lote</th><th>Almacén procedencia</th><th>Almacén destino</th></tr></thead>
         <tbody>${p.pedido.lineas.map((l, i) => `<tr data-k="ffl-${esc(p.id)}-${i}"><td class="code">${esc(l.sku)}</td><td class="n">${fmt(l.qty)}</td><td>${esc(l.lote)}</td><td>${esc(l.almacen_origen)}</td><td>${esc(l.almacen_destino)}</td></tr>`).join('')}</tbody></table></div></details>
-      <div class="ff-sap"><div class="fgrid">
+      <div class="ff-sap">${p.historialId ? `<p class="small muted" style="margin:0 0 8px">Este pedido ya tiene registro en el historial: lo que falte se completa en el mismo registro.</p>` : ''}<div class="fgrid">
         <label class="f">Crear en SAP desde<select data-ff-desde>${FF_ETAPAS.map(([k, t]) => `<option value="${k}" ${p.desde === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         ${p.desde === 'entrega' ? `<label class="f">N° del pedido de traslado<input data-ff-po value="${esc(p.pedidoSap)}" placeholder="6000288360" autocomplete="off"></label>` : ''}
         ${['interlocutor', 'grupo'].includes(p.desde) ? `<label class="f">N° de la entrega<input data-ff-entrega value="${esc(p.entrega)}" placeholder="8705817265" autocomplete="off"></label>` : ''}</div>
@@ -79,8 +88,54 @@ function ffTarjeta(p, n){
     </div></section>`;
 }
 
+const ffFechaHora = iso => { const d = new Date(iso + 'Z'); return isNaN(d) ? iso : d.toLocaleString('es-CL', {day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit'}); };
+const FF_ESTADO = {completo: ['ok', 'Completo'], parcial: ['warn', 'Parcial'], en_curso: ['info', 'En curso']};
+function ffHistorialHtml(){
+  const h = UI.ff.hist, q = h.q.trim().toLowerCase();
+  const filas = h.lista.filter(x => !q || [x.referencia, x.archivo, x.pedido_sap, x.entrega, x.grupo, x.usuario].some(v => String(v || '').toLowerCase().includes(q)));
+  const fila = x => {
+    const [tag, txt] = FF_ESTADO[x.estado] || ['', x.estado], pendiente = x.estado === 'parcial';
+    return `<tr data-k="ffh-${x.id}"><td class="small">${esc(ffFechaHora(x.creado))}<br><span class="muted">${esc(x.usuario || '')}</span></td>
+      <td>${esc(x.referencia || '—')}<br><span class="small muted">${esc(x.archivo)}${x.fecha ? ' · pedido del ' + esc(x.fecha) : ''}</span></td>
+      <td class="small">${fmt(x.productos)} prod. · ${fmt(x.unidades)} un.${x.cubicaje ? `<br><span class="muted">${esc(x.cubicaje)}</span>` : ''}</td>
+      <td class="code">${esc(x.pedido_sap) || '—'}</td><td class="code">${esc(x.entrega) || '—'}</td><td class="code">${esc(x.grupo) || '—'}</td>
+      <td><span class="tag ${tag}">${txt}</span>${pendiente && x.mensaje ? `<br><span class="small muted">${esc(x.mensaje)}</span>` : ''}</td>
+      <td class="ff-acc">${pendiente ? `<button type="button" class="btn sm" data-ffh="retomar" data-id="${x.id}" title="Sigue desde la etapa que falló, sin crear de nuevo lo que ya existe">Retomar</button>
+        <button type="button" class="btn quiet sm" data-ffh="quitar" data-id="${x.id}" title="Sácalo del historial (por ejemplo, si lo borraste en SAP)">Quitar</button>` : ''}</td></tr>`;
+  };
+  return `<section class="panel" aria-label="Historial" data-k="ff-historial"><div class="panel-h"><h2>Historial</h2>
+      <span class="small muted num">${fmt(h.lista.length)} ${h.lista.length === 1 ? 'registro' : 'registros'}</span><span class="spacer"></span>
+      <input type="search" class="ff-filtro" data-ffh-q value="${esc(h.q)}" placeholder="Buscar referencia, pedido, entrega, grupo…" aria-label="Buscar en el historial">
+      <button type="button" class="btn quiet sm" data-ffh="recargar">Actualizar</button></div>
+    ${h.error ? `<div class="panel-b"><span class="tag err">No se pudo</span> ${esc(h.error)}</div>` : ''}
+    ${h.cargando && !h.cargado ? `<div class="panel-b"><span class="skel" style="width:60%"></span></div>`
+      : !filas.length ? `<div class="panel-b small muted">${h.lista.length ? 'Nada coincide con la búsqueda.' : 'Aún no se ha creado ningún pedido en SAP desde aquí.'}</div>`
+      : `<div class="tabla-larga"><table class="tbl"><thead><tr><th>Creado</th><th>Referencia</th><th>Carga</th><th>Pedido SAP</th><th>Entrega</th><th>Grupo</th><th>Estado</th><th></th></tr></thead>
+        <tbody>${filas.map(fila).join('')}</tbody></table></div>`}</section>`;
+}
+async function ffHistorial(){
+  const h = UI.ff.hist; if (h.cargando) return;
+  h.cargando = true; h.error = '';
+  try { h.lista = await api('GET', '/fulfillment/historial?limite=150'); h.cargado = true; }
+  catch(e){ h.error = e.message; h.cargado = true; }
+  h.cargando = false; render();
+}
+/* Un pedido a medias vuelve a la pantalla con su fecha, su referencia y sus números, listo para seguir desde la etapa que falló */
+async function ffRetomar(id){
+  let d; try { d = await api('GET', '/fulfillment/historial/' + id); } catch(e){ return toast(e.message); }
+  const f = UI.ff;
+  if (f.pedidos.some(x => x.historialId === d.id)){ toast('Ese pedido ya está en pantalla'); return; }
+  const iso = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(d.fecha || '');
+  const p = {id: 'p' + Date.now().toString(36) + (++f.seq), archivo: d.archivo || 'historial', pedido: d.pedido, errores: [], avisos: [],
+    fecha: iso ? `${iso[3]}-${iso[2]}-${iso[1]}` : '', referencia: d.referencia || '', vehiculo: d.vehiculo === 'camion50' ? 'camion50' : 'rampla', cub: null, cubCalc: false,
+    cubError: '', cam: 0, desde: FF_SIGUIENTE[d.etapa] || 'grupo', pedidoSap: d.pedido_sap, entrega: d.entrega, resultado: null, error: '', sapCorriendo: false, historialId: d.id};
+  f.pedidos.push(p); render();
+  ffCubicar(p);
+  toast('Pedido retomado: sigue desde la etapa que faltaba');
+}
 function vistaFulfillment(){
   const f = UI.ff;
+  if (!f.hist.cargado && !f.hist.cargando) setTimeout(ffHistorial, 0);
   return `<div class="vev ff" data-k="fulfillment">
     <div class="vev-cab"><div><h1>Pedidos Fulfillment</h1>
       <p class="small muted">Sube una planilla por pedido (SKU y cantidad). Cada pedido lleva su fecha, su referencia y su cubicaje; en SAP crea el pedido de traslado, su entrega, el interlocutor y el grupo de transporte.</p></div></div>
@@ -91,7 +146,8 @@ function vistaFulfillment(){
       <dl class="ff-datos">${FF_FIJOS.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div></section>
     ${f.error ? `<div class="panel"><div class="panel-b"><span class="tag err">No se pudo</span> ${esc(f.error)}</div></div>` : ''}
     ${f.pedidos.map((p, i) => ffTarjeta(p, i + 1)).join('')}
-    ${f.pedidos.length ? '' : `<div class="panel empty"><h3>Aún no hay pedidos</h3><p>Sube la planilla de un pedido para cubicarlo y crearlo en SAP.</p></div>`}</div>`;
+    ${f.pedidos.length ? '' : `<div class="panel empty"><h3>Aún no hay pedidos</h3><p>Sube la planilla de un pedido para cubicarlo y crearlo en SAP.</p></div>`}
+    ${ffHistorialHtml()}</div>`;
 }
 
 async function ffLeer(archivos){
@@ -135,18 +191,34 @@ async function ffEjecutar(p, ensayo){
   }
   p.error = ''; p.resultado = null; p.sapCorriendo = true;
   const pedido = {...p.pedido, fecha: p.fecha, descripcion: p.referencia.trim()};
-  try { UI.job = await api('POST', '/sap/fulfillment', {pedido, ensayo, desde: p.desde, pedido_sap: p.pedidoSap, entrega: p.entrega}); render(); }
+  try {
+    UI.job = await api('POST', '/sap/fulfillment', {pedido, ensayo, desde: p.desde, pedido_sap: p.pedidoSap, entrega: p.entrega,
+      archivo: p.archivo, vehiculo: p.vehiculo, cubicaje: ffCubTexto(p), historial_id: p.historialId || ''});
+    if (UI.job.historial_id) p.historialId = UI.job.historial_id;
+    render();
+  }
   catch(e){ p.error = e.message; p.sapCorriendo = false; render(); return; }
   await seguirJob();
   p.sapCorriendo = false;
   if (UI.job && UI.job.estado === 'ok'){
     p.resultado = UI.job.datos || {ensayo, mensaje: 'Listo.'};
-    if (!ensayo){ if (p.resultado.pedido_sap) p.pedidoSap = p.resultado.pedido_sap; if (p.resultado.entrega) p.entrega = p.resultado.entrega; }
+    if (!ensayo){
+      if (p.resultado.pedido_sap) p.pedidoSap = p.resultado.pedido_sap;
+      if (p.resultado.entrega) p.entrega = p.resultado.entrega;
+      p.terminado = p.resultado.etapa === 'grupo';
+    }
     Avisos.agregar('ok', ensayo ? 'Ensayo de pedido Fulfillment terminado' : 'Pedido Fulfillment creado en SAP', p.resultado.mensaje || '');
   } else if (UI.job){
     p.error = UI.job.error || 'SAP no terminó el proceso.';
     Avisos.agregar('error', 'Pedido Fulfillment: se detuvo', p.error);
+    if (!ensayo && p.historialId){                           // lo que alcanzó a crear quedó guardado: la tarjeta sigue desde ahí
+      try {
+        const d = await api('GET', '/fulfillment/historial/' + p.historialId);
+        p.pedidoSap = d.pedido_sap || p.pedidoSap; p.entrega = d.entrega || p.entrega; p.desde = FF_SIGUIENTE[d.etapa] || p.desde;
+      } catch(e){ p.historialId = ''; }                      // sin registro (no se creó nada): se parte de cero
+    }
   }
+  if (!ensayo) ffHistorial();
   render();
 }
 
@@ -186,4 +258,23 @@ document.addEventListener('input', ev => {
   const ok = ffPuede(p);                                      // sin redibujar: solo los botones y el aviso de lo que falta de ESTE pedido
   card.querySelectorAll('[data-ff="ensayo"], [data-ff="crear"]').forEach(b => { b.disabled = !ok; });
   const falta = card.querySelector('[data-ff-falta]'); if (falta) falta.textContent = ffFalta(p);
+});
+
+document.addEventListener('click', async ev => {
+  if (UI.view !== 'fulfillment') return;
+  const b = ev.target.closest && ev.target.closest('[data-ffh]'); if (!b) return;
+  const a = b.dataset.ffh;
+  if (a === 'recargar') ffHistorial();
+  else if (a === 'retomar') ffRetomar(+b.dataset.id);
+  else if (a === 'quitar'){
+    const r = await preguntar({titulo: 'Quitar del historial', ok: 'Quitar', peligro: true,
+      texto: 'Esto solo lo saca de esta lista; <b>no borra nada en SAP</b>. Úsalo si ya lo borraste en SAP o no lo vas a retomar.'});
+    if (!r) return;
+    try { await api('DELETE', '/fulfillment/historial/' + b.dataset.id); UI.ff.pedidos.forEach(p => { if (String(p.historialId) === b.dataset.id) p.historialId = ''; }); ffHistorial(); }
+    catch(e){ toast(e.message); }
+  }
+});
+document.addEventListener('input', ev => {
+  const i = ev.target; if (UI.view !== 'fulfillment' || !i.dataset || i.dataset.ffhQ === undefined) return;
+  UI.ff.hist.q = i.value; render();
 });
