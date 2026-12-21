@@ -55,6 +55,7 @@ VL02N_PESTANA = "wnd[0]/usr/tabsTAXI_TABSTRIP_HEAD/tabpT\\08"
 VL02N_TABLA = (VL02N_PESTANA + "/ssubSUBSCREEN_BODY:SAPMV50A:2114/subSUBSCREEN_PARTNER_OVERVIEW:SAPLV09C:1000/"
                "tblSAPLV09CGV_TC_PARTNER_OVERVIEW")
 CAMPO_FUNCION, CAMPO_INTERLOCUTOR = "GVS_TC_DATA-REC-PARVW", "GVS_TC_DATA-REC-PARTNER"
+PREFIJO_ESPERADO = {"MENGE": "txt", CAMPO_FUNCION: "cmb"}      # el resto de los campos de estas tablas lleva ayuda de entrada (ctxt)
 
 ETAPAS = ("pedido", "entrega", "interlocutor", "grupo")
 
@@ -80,8 +81,11 @@ def _cerrar(res: ResultadoFF) -> ResultadoFF:
     return res
 
 
-def _poner(ses, ident: str, valor: str, clave: bool = False) -> bool:
-    """Escribe un campo (o elige la clave de una lista). Devuelve False y deja una nota si no existe o no se pudo."""
+def _poner(ses, ident: str, valor: str, clave: bool = False, foco: bool = True) -> bool:
+    """Escribe un campo (o elige la clave de una lista). Devuelve False y deja una nota si no existe o no se pudo.
+
+    `foco=False` (las celdas de las tablas, que son decenas por pedido) escribe solo el texto, como el script grabado: cada
+    SetFocus/CaretPosition son llamadas de más a SAP."""
     o = _por_id(ses, ident)
     if o is None:
         anotar(f"No existe el campo {ident.rsplit('/', 1)[-1]}")
@@ -91,30 +95,43 @@ def _poner(ses, ident: str, valor: str, clave: bool = False) -> bool:
             o.Key = valor
         else:
             o.Text = valor
-            try:
-                o.SetFocus()
-                o.CaretPosition = len(valor)
-            except Exception:  # noqa: BLE001
-                pass
+            if foco:
+                try:
+                    o.SetFocus()
+                    o.CaretPosition = len(valor)
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception as e:  # noqa: BLE001
         anotar(f"No se pudo escribir {ident.rsplit('/', 1)[-1]} = {valor}", e)
         return False
     return True
 
 
+def _n_columnas(tabla) -> int:
+    """Cuántas columnas hay que probar: las que dice la tabla (así un campo que falta no recorre 60 columnas) o el tope."""
+    try:
+        n = int(tabla.Columns.Count)
+        if n > 0:
+            return min(n, MAX_COLUMNAS + 1)
+    except Exception:  # noqa: BLE001
+        pass
+    return MAX_COLUMNAS + 1
+
+
 def _columnas_de(ses, tabla_id: str, campos: dict[str, str], prefijo_campo: str) -> dict[str, tuple[int, str]]:
     """Dónde quedó cada campo en el layout de este usuario: {dato: (columna, prefijo)}.
 
-    Se prueba cada columna de la fila 0 con el nombre técnico del campo (txt para texto, ctxt para los que tienen ayuda de entrada).
-    Así da igual en qué orden tenga el analista las columnas de la tabla."""
+    Se busca por el NOMBRE TÉCNICO del campo en la fila 0 (ctxt si tiene ayuda de entrada, txt si es texto, cmb si es lista), nunca
+    por una columna fija: da igual en qué orden tenga el analista las columnas. Se prueba primero el prefijo que le corresponde al campo
+    en todas las columnas y solo si no aparece se prueban los otros."""
+    n = _n_columnas(_por_id(ses, tabla_id))
     halladas: dict[str, tuple[int, str]] = {}
     for dato, campo in campos.items():
-        for col in range(MAX_COLUMNAS + 1):
-            for pref in ("ctxt", "txt", "cmb"):
-                if _por_id(ses, f"{tabla_id}/{pref}{prefijo_campo}{campo}[{col},0]") is not None:
-                    halladas[dato] = (col, pref)
-                    break
-            if dato in halladas:
+        esperado = PREFIJO_ESPERADO.get(campo, "ctxt")
+        for pref in (esperado, *(p for p in ("ctxt", "txt", "cmb") if p != esperado)):
+            col = next((c for c in range(n) if _por_id(ses, f"{tabla_id}/{pref}{prefijo_campo}{campo}[{c},0]") is not None), None)
+            if col is not None:
+                halladas[dato] = (col, pref)
                 break
     return halladas
 
@@ -187,9 +204,9 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
         res.mensaje = (f"En tu layout de ME21N no aparece la columna {', '.join(faltan)}. Agrégala en el layout de la tabla "
                        f"de posiciones y vuelve a intentar.")
         return _cerrar(res)
-    for d in CAMPOS_ME:
+    for d, campo in CAMPOS_ME.items():
         if d not in cols and any(getattr(ln, d) for ln in p.lineas):
-            anotar(f"En tu layout de ME21N no está la columna {CAMPOS_ME[d]} ({d}): ese dato no se escribió")
+            anotar(f"En tu layout de ME21N no está la columna {campo} ({d}): ese dato no se escribió")
     res.paso("Columnas de la tabla: " + ", ".join(f"{CAMPOS_ME[d]}[{c}]" for d, (c, _) in cols.items()))
 
     visibles = _filas_visibles(tabla)
@@ -212,7 +229,8 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
                 valor = _valor_linea(ln, dato)
                 if not valor:
                     continue
-                if not _poner(ses, f"{ME_TABLA}/{pref}MEPO1211-{CAMPOS_ME[dato]}[{col},{fila}]", valor) and dato in OBLIGATORIOS_ME:
+                if not _poner(ses, f"{ME_TABLA}/{pref}MEPO1211-{CAMPOS_ME[dato]}[{col},{fila}]", valor, foco=False) \
+                        and dato in OBLIGATORIOS_ME:
                     res.mensaje = (f"No se pudo escribir {CAMPOS_ME[dato]} de la línea {escritas + fila + 1} (SKU {ln.sku}). "
                                    f"Se detuvo sin grabar nada.")
                     return _cerrar(res)

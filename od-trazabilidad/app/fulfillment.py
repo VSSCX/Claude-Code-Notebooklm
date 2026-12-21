@@ -136,7 +136,10 @@ def _numero(v) -> float | None:
     t = str(v or "").strip().replace(" ", "")
     if not t:
         return None
-    t = t.replace(".", "").replace(",", ".") if re.search(r",\d{1,3}$", t) or t.count(".") > 1 else t.replace(",", ".")
+    if re.fullmatch(r"\d{1,3}(\.\d{3})+(,\d+)?", t) or re.search(r",\d{1,3}$", t):
+        t = t.replace(".", "").replace(",", ".")                 # 1.500 y 1.234,5 son formato chileno
+    else:
+        t = t.replace(",", ".")
     try:
         return float(t)
     except ValueError:
@@ -186,7 +189,7 @@ def _fila_encabezados(filas: list[list]) -> tuple[int, dict[int, str]] | None:
     return None
 
 
-def _cabecera(filas: list[list], hasta: int, cols_tabla: dict[int, str]) -> dict[str, str]:
+def _cabecera(filas: list[list], hasta: int) -> dict[str, str]:
     """Pares «nombre / valor» de las filas de arriba de la tabla (valor a la derecha o, si no hay, debajo)."""
     inv = _alias_inverso(ALIAS_CABECERA)
     etiquetas = set(inv) | set(_alias_inverso(ALIAS_LINEA))
@@ -231,11 +234,11 @@ def leer_plantilla(contenido: bytes, nombre: str = "plantilla.xlsx") -> LecturaF
     lec.columnas = {campo: _texto(filas[fila_enc][j]) for j, campo in cols.items()}
 
     # La cabecera puede estar en la misma hoja (arriba de la tabla) o en otra hoja de la plantilla.
-    cab = _cabecera(filas, fila_enc, cols)
+    cab = _cabecera(filas, fila_enc)
     for t2, f2 in hojas:
         if t2 == titulo:
             continue
-        for k, v in _cabecera(f2, len(f2), {}).items():
+        for k, v in _cabecera(f2, len(f2)).items():
             cab.setdefault(k, v)
     # La plantilla trae también «bloques» al lado de la tabla; si algo quedó debajo de la tabla no se confunde con líneas.
     p = lec.pedido

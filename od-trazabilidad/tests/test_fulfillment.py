@@ -86,10 +86,17 @@ def test_el_excel_de_siempre_tambien_se_lee_por_encabezado(tmp_path):
 
 
 # ---------------------------------------------------------------- ME21N con una sesión simulada
+class _Columnas:
+    def __init__(self, n):
+        self.Count = n
+
+
 class Tabla:
-    def __init__(self, visibles, scroll):
+    def __init__(self, visibles, scroll, columnas=None):
         self.VisibleRowCount = visibles
         self.verticalScrollbar = scroll
+        if columnas:
+            self.Columns = _Columnas(columnas)
 
 
 class Barra:
@@ -117,8 +124,9 @@ class SesionME21N:
 
     PREFIJO = {"EMATN": "ctxt", "MENGE": "txt", "CHARG": "ctxt", "EEIND": "ctxt", "RESLO_BEZ": "ctxt", "NAME1": "ctxt", "LGOBE": "ctxt"}
 
-    def __init__(self, columnas, visibles=3, pedido="6000288360"):
+    def __init__(self, columnas, visibles=3, pedido="6000288360", n_columnas=None):
         self.columnas = columnas                      # {campo técnico: índice de columna}
+        self.n_columnas, self.sondeos = n_columnas, []
         self.visibles, self.pedido = visibles, pedido
         self.scroll = Scroll(100, visibles)
         self.filas: dict[int, dict] = {}
@@ -137,10 +145,11 @@ class SesionME21N:
         if ident == sap.BARRA_ESTADO:
             return self.barra
         if ident == ff.ME_TABLA:
-            return Tabla(self.visibles, self.scroll)
+            return Tabla(self.visibles, self.scroll, self.n_columnas)
         if ident.startswith(ff.ME_TABLA + "/"):
             pref_campo, _, coord = ident[len(ff.ME_TABLA) + 1:].partition("[")
             col, _, fila = coord.rstrip("]").partition(",")
+            self.sondeos.append((pref_campo, int(col), int(fila)))
             for pref in ("ctxt", "txt"):
                 if pref_campo.startswith(pref + "MEPO1211-"):
                     campo = pref_campo[len(pref) + 9:]
@@ -425,3 +434,21 @@ def test_me21n_no_graba_si_las_lineas_no_quedaron_escritas(monkeypatch):
     ses = SesionME21N(LAYOUT_B)
     r = ff.crear_pedido_traslado(_pedido(2), ses=ses)
     assert not r.ok and "Se detuvo sin grabar" in r.mensaje and 11 not in ses.teclas
+
+
+def test_la_busqueda_de_columnas_se_limita_a_las_que_tiene_la_tabla():
+    """Un campo que no está en el layout no recorre 60 columnas por cada prefijo: se para en las columnas de la tabla."""
+    layout = {k: v for k, v in LAYOUT_B.items() if k != "LGOBE"}
+    ses = SesionME21N(layout, n_columnas=11)
+    assert ff.crear_pedido_traslado(_pedido(1), ses=ses).ok
+    sondeos_de_busqueda = [s for s in ses.sondeos if s[2] == 0]
+    assert max(c for _, c, _ in sondeos_de_busqueda) <= 10
+    # cada campo que sí está se encuentra al primer intento de prefijo (MENGE es txt, el resto ctxt)
+    assert ("ctxtMEPO1211-EMATN", 8, 0) in ses.sondeos and ("txtMEPO1211-MENGE", 3, 0) in ses.sondeos
+    assert not any(p == "txtMEPO1211-EMATN" for p, _, _ in ses.sondeos)
+
+
+def test_las_cantidades_escritas_con_formato_chileno_se_leen_bien():
+    num = fulfillment._numero
+    assert num("1.500") == 1500 and num("1.234,5") == 1234.5 and num("2,5") == 2.5 and num("12") == 12 and num("abc") is None
+    assert num(7) == 7 and num(True) is None and num("") is None
