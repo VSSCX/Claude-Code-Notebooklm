@@ -38,6 +38,7 @@ const Visor = {
     if (k === 'libre') return (UI.cub && UI.cub.visor_json) || camionVacioJSON((UI.cubIn || {}).vista);
     if (k === 'vev') return (UI.vev.doc && UI.vev.doc.visor_json) || camionVacioJSON(UI.vev.vista);
     if (k.startsWith('pedido:')){ const cb = UI.cubicaje[k.slice(7)]; return cb && cb.visor_json; }
+    if (k.startsWith('ff:')){ const p = ffPedido(k.slice(3)); return p && p.cub && p.cub.visor_json; }
     if (k.startsWith('entrega:')){ const d = UI.cubEnt[k.slice(8)]; return d && d.visor_json; }
     return null;
   },
@@ -86,6 +87,7 @@ const Visor = {
       if (cb.conjunto) return 'es un cubicaje conjunto';
       return cb.recalculando ? 'se está recalculando' : '';
     }
+    if (k.startsWith('ff:')) return 'el cubicaje de Fulfillment no se ajusta a mano';
     return 'la entrega ya está creada';
   },
   editable(f){ return !this.motivoNoEditable(f); },

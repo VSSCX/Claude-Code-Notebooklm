@@ -1,112 +1,189 @@
-/* Pedidos Fulfillment: sube la plantilla (se lee por encabezado, sin celdas fijas) y crea en SAP el pedido de traslado (ME21N),
-   su entrega (VL10B), el interlocutor de la entrega (VL02N) y el grupo de transporte (VL06).
+/* Pedidos Fulfillment (PARIS MKP): cada planilla que se sube es un pedido, con su fecha, su referencia y su cubicaje.
+   La planilla trae solo SKU y cantidad (se leen por el nombre de la columna); lote, almacenes, centro e interlocutor son fijos de PARIS MKP.
+   Cada pedido se cubica al subirlo y, en SAP, crea el pedido de traslado (ME21N), su entrega (VL10B), el interlocutor (VL02N) y el grupo (VL06).
    Siempre se parte con un ENSAYO: recorre las pantallas de SAP y sale sin grabar.
    Parte de la interfaz de Trazabilidad Order Desk. */
 
 const FF_ETAPAS = [['pedido', 'Pedido de traslado (ME21N)'], ['entrega', 'Entrega (VL10B)'], ['interlocutor', 'Interlocutor (VL02N)'], ['grupo', 'Grupo (VL06)']];
-UI.ff = {pedido: null, errores: [], avisos: [], lectura: null, archivo: '', leyendo: false, desde: 'pedido', pedidoSap: '', entrega: '', resultado: null, error: ''};
+const FF_FIJOS = [['Cliente', 'PARIS MKP'], ['Lote', 'LOTE1'], ['Almacén procedencia', 'EC01'], ['Almacén destino', 'MKPA'], ['Centro', 'CE02'], ['Interlocutor', 'AG · PTC02']];
+UI.ff = {pedidos: [], abierto: null, seq: 0, leyendo: false, error: ''};
 
-const ffCampos = [['tipo_pedido', 'Tipo pedido'], ['centro_suministrador', 'Centro suministrador'], ['org_compras', 'Org. compras'], ['grupo_compras', 'Grupo compras'],
-  ['sociedad', 'Sociedad'], ['interlocutor_funcion', 'Función interlocutor'], ['interlocutor_codigo', 'Interlocutor'], ['descripcion', 'Descripción del grupo'],
-  ['almacen_grupo', 'Almacén del grupo']];
+const ffPedido = id => UI.ff.pedidos.find(p => p.id === id);
+const ffUnidades = p => p.pedido.lineas.reduce((a, l) => a + (+l.qty || 0), 0);
+const ffEnCurso = () => !!(UI.job && UI.job.estado === 'en_curso');
+/* Lo que falta para crear en SAP: la fecha y la referencia (las ingresa quien carga el pedido), y los números de lo que ya existe al retomar */
+function ffFalta(p){
+  if (p.errores.length) return 'Corrige la planilla';
+  if (p.desde === 'pedido' && !p.fecha) return 'Falta la fecha del pedido';
+  if (['pedido', 'grupo'].includes(p.desde) && !p.referencia.trim()) return 'Falta la referencia';
+  if (p.desde === 'entrega' && !p.pedidoSap) return 'Falta el N° del pedido de traslado';
+  if (['interlocutor', 'grupo'].includes(p.desde) && !p.entrega) return 'Falta el N° de la entrega';
+  return '';
+}
+const ffPuede = p => !ffFalta(p) && !ffEnCurso() && !p.sapCorriendo;
 
-function ffPuedeCrear(){
-  const f = UI.ff;
-  return !!f.pedido && !f.leyendo && !(UI.job && UI.job.estado === 'en_curso') && (f.desde !== 'pedido' || !f.errores.length)
-    && (f.desde !== 'entrega' || f.pedidoSap) && (!['interlocutor', 'grupo'].includes(f.desde) || f.entrega);
+function ffResumenCub(p){
+  if (p.cubCalc) return `<span class="small muted"><i class="job-spin" aria-hidden="true"></i> Cubicando…</span>`;
+  if (p.cubError) return `<span class="tag err">No se pudo cubicar</span> <span class="small">${esc(p.cubError)}</span>`;
+  const c = p.cub; if (!c) return '';
+  const cams = c.camiones || [], ocup = {};
+  (c.filas || []).forEach(f => { ocup[f.camion] = Math.max(ocup[f.camion] || 0, f.ocup_acum || 0); });
+  const tipos = {}; cams.forEach(x => { tipos[x.tipo] = (tipos[x.tipo] || 0) + 1; });
+  const sin = [...new Set([...(c.desconocidos || []), ...(c.sin_medidas || [])])];
+  return `<div class="row tight">
+      <span class="tag ok">${Object.entries(tipos).map(([t, n]) => `<b>${n}</b> ${esc(t)}`).join(' + ')}</span>
+      ${cams.map(x => `<span class="tag" title="${esc(x.tipo)}">${esc(x.tipo)} ${fmt(x.numero)}: <b class="num">${pctCub(ocup[x.numero] || 0)}</b></span>`).join('')}
+      <button type="button" class="btn quiet sm" data-ff="ver3d" aria-pressed="${UI.ff.abierto === p.id}">${UI.ff.abierto === p.id ? 'Ocultar 3D' : 'Ver en 3D'}</button></div>
+    ${sin.length ? `<p class="small" style="margin:6px 0 0"><span class="tag warn">Sin medidas</span> ${sin.map(esc).join(', ')}: no entran al cubicaje (agrégalos a la Base de Medidas).</p>` : ''}`;
+}
+
+function ffVisor(p){
+  if (UI.ff.abierto !== p.id || !p.cub || !p.cub.visor_vivo) return '';
+  const cams = (p.cub.camiones || []);
+  return `<div class="ff-3d" data-k="ff3d-${esc(p.id)}">
+    ${cams.length > 1 ? `<div class="row tight">${cams.map((x, i) => `<button type="button" class="btn sm ${(p.cam || 0) === i ? 'primary' : 'quiet'}" data-ff="cam" data-i="${i}">${esc(x.tipo)} ${fmt(x.numero)}</button>`).join('')}</div>` : ''}
+    <div class="visor-caja"><iframe data-k="visor-ff-${esc(p.id)}" data-visor="ff:${esc(p.id)}" src="${esc(p.cub.visor_vivo)}#solo3d" title="Visor 3D del pedido ${esc(p.archivo)}"></iframe>
+      ${herramientasVisor(p.cub.visor_json)}</div></div>`;
+}
+
+function ffTarjeta(p, n){
+  const resultado = p.resultado ? `<div class="ff-res"><div class="row tight"><span class="tag ${p.resultado.ensayo ? 'info' : 'ok'}">${p.resultado.ensayo ? 'Ensayo (no se grabó nada)' : 'Hecho en SAP'}</span>
+      ${[['Pedido de traslado', p.resultado.pedido_sap], ['Entrega', p.resultado.entrega], ['Grupo', p.resultado.grupo]].filter(x => x[1]).map(x => `<span class="tag ok"><b>${x[0]}</b> ${esc(x[1])}</span>`).join('')}</div>
+      <p class="small" style="margin:6px 0 0">${esc(p.resultado.mensaje || '')}</p>
+      ${(p.resultado.incidencias || []).length ? `<details open><summary class="small">SAP avisó de esto</summary><ul class="small">${p.resultado.incidencias.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+      ${(p.resultado.pasos || []).length ? `<details><summary class="small muted">Ver pasos</summary><ul class="small">${p.resultado.pasos.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}</div>` : '';
+  const falta = ffFalta(p);
+  return `<section class="panel ff-ped" data-k="ffp-${esc(p.id)}" data-ff-id="${esc(p.id)}" aria-label="Pedido ${n}">
+    <div class="panel-h"><h2>Pedido ${n}</h2><span class="small muted">${esc(p.archivo)} · ${fmt(p.pedido.lineas.length)} productos · ${fmt(ffUnidades(p))} unidades</span><span class="spacer"></span>
+      <button type="button" class="btn quiet sm" data-ff="quitar" ${p.sapCorriendo ? 'disabled' : ''}>Quitar</button></div>
+    <div class="panel-b stack">
+      <div class="fgrid">
+        <label class="f">Fecha del pedido<input type="date" data-ff-fecha value="${esc(p.fecha)}"></label>
+        <label class="f">Referencia (texto del grupo)<input type="text" data-ff-ref value="${esc(p.referencia)}" placeholder="PFULL MKP00004633 23.12 14:30" autocomplete="off" maxlength="60"></label>
+        <label class="f">Vehículo del cubicaje<select data-ff-veh><option value="rampla" ${p.vehiculo === 'rampla' ? 'selected' : ''}>Rampla 53</option><option value="camion50" ${p.vehiculo === 'camion50' ? 'selected' : ''}>Camión 50</option></select></label>
+      </div>
+      ${p.errores.length ? `<div><span class="tag err">Corrige la planilla</span><ul class="small" style="margin:6px 0 0">${p.errores.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+      ${p.avisos.length ? `<div><span class="tag warn">Ojo</span> <span class="small">${p.avisos.map(esc).join(' · ')}</span></div>` : ''}
+      <div class="ff-cub" aria-live="polite">${ffResumenCub(p)}</div>
+      ${ffVisor(p)}
+      <details><summary class="small muted">Ver productos</summary><div class="tabla-larga"><table class="tbl"><thead><tr><th>SKU</th><th class="n">Cantidad</th><th>Lote</th><th>Almacén procedencia</th><th>Almacén destino</th></tr></thead>
+        <tbody>${p.pedido.lineas.map((l, i) => `<tr data-k="ffl-${esc(p.id)}-${i}"><td class="code">${esc(l.sku)}</td><td class="n">${fmt(l.qty)}</td><td>${esc(l.lote)}</td><td>${esc(l.almacen_origen)}</td><td>${esc(l.almacen_destino)}</td></tr>`).join('')}</tbody></table></div></details>
+      <div class="ff-sap"><div class="fgrid">
+        <label class="f">Crear en SAP desde<select data-ff-desde>${FF_ETAPAS.map(([k, t]) => `<option value="${k}" ${p.desde === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+        ${p.desde === 'entrega' ? `<label class="f">N° del pedido de traslado<input data-ff-po value="${esc(p.pedidoSap)}" placeholder="6000288360" autocomplete="off"></label>` : ''}
+        ${['interlocutor', 'grupo'].includes(p.desde) ? `<label class="f">N° de la entrega<input data-ff-entrega value="${esc(p.entrega)}" placeholder="8705817265" autocomplete="off"></label>` : ''}</div>
+        <div class="row"><button type="button" class="btn primary" data-ff="ensayo" ${ffPuede(p) ? '' : 'disabled'}>Ensayo (no graba)</button>
+          <button type="button" class="btn" data-ff="crear" ${ffPuede(p) ? '' : 'disabled'}>Crear en SAP</button>
+          <span class="small muted" data-ff-falta>${esc(falta)}</span></div></div>
+      ${p.error ? `<div><span class="tag err">No se pudo</span> ${esc(p.error)}</div>` : ''}${resultado}
+    </div></section>`;
 }
 
 function vistaFulfillment(){
-  const f = UI.ff, p = f.pedido;
-  const resultado = f.resultado ? `<section class="panel" aria-label="Resultado"><div class="panel-h"><h2>Resultado</h2><span class="spacer"></span>
-      <span class="tag ${f.resultado.ensayo ? 'info' : 'ok'}">${f.resultado.ensayo ? 'Ensayo (no se grabó nada)' : 'Hecho en SAP'}</span></div>
-    <div class="panel-b stack">
-      <p style="margin:0">${esc(f.resultado.mensaje || '')}</p>
-      <div class="row tight">${[['Pedido de traslado', f.resultado.pedido_sap], ['Entrega', f.resultado.entrega], ['Grupo', f.resultado.grupo]].filter(x => x[1]).map(x =>
-        `<span class="tag ok"><b>${x[0]}</b> ${esc(x[1])}</span>`).join('') || '<span class="muted small">Sin números nuevos.</span>'}</div>
-      ${(f.resultado.incidencias || []).length ? `<details open><summary class="small">SAP avisó de esto</summary><ul class="small">${f.resultado.incidencias.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
-      ${(f.resultado.pasos || []).length ? `<details><summary class="small muted">Ver pasos</summary><ul class="small">${f.resultado.pasos.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
-    </div></section>` : '';
-  const error = f.error ? `<div class="panel"><div class="panel-b"><span class="tag err">No se pudo</span> ${esc(f.error)}</div></div>` : '';
-  const datos = p ? `<section class="panel" aria-label="Datos del pedido"><div class="panel-h"><h2>Datos del pedido</h2><span class="spacer"></span><span class="small muted">${esc(f.archivo)}</span></div>
-      <div class="panel-b"><dl class="ff-datos">${ffCampos.map(([k, t]) => `<div><dt>${t}</dt><dd>${esc(p[k] || '—')}</dd></div>`).join('')}</dl></div></section>
-    <section class="panel" aria-label="Líneas"><div class="panel-h"><h2>Líneas</h2><span class="small muted num">${fmt(p.lineas.length)} productos · ${fmt(p.lineas.reduce((a, l) => a + (+l.qty || 0), 0))} unidades</span></div>
-      <div class="tabla-larga"><table class="tbl"><thead><tr><th>SKU</th><th class="n">Cantidad</th><th>Lote</th><th>Fecha</th><th>Almacén origen</th><th>Centro</th><th>Almacén destino</th></tr></thead>
-        <tbody>${p.lineas.map((l, i) => `<tr data-k="ffl-${i}"><td class="code">${esc(l.sku)}</td><td class="n">${fmt(l.qty)}</td><td>${esc(l.lote)}</td><td>${esc(l.fecha)}</td><td>${esc(l.almacen_origen)}</td><td>${esc(l.centro)}</td><td>${esc(l.almacen_destino)}</td></tr>`).join('')}</tbody></table></div></section>` : '';
-  const avisos = (f.errores.length ? `<div class="panel"><div class="panel-b stack"><b><span class="tag err">Corrige la plantilla</span></b><ul class="small" style="margin:0">${f.errores.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div></div>` : '')
-    + (f.avisos.length ? `<div class="panel"><div class="panel-b"><span class="tag warn">Ojo</span> <span class="small">${f.avisos.map(esc).join(' · ')}</span></div></div>` : '');
-  const accion = p ? `<section class="panel" aria-label="Crear en SAP"><div class="panel-h"><h2>Crear en SAP</h2></div><div class="panel-b stack">
-      <div class="fgrid">
-        <label class="f">Empezar en<select data-ff-desde style="min-width:280px">${FF_ETAPAS.map(([k, t]) => `<option value="${k}" ${f.desde === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
-        ${f.desde === 'entrega' ? `<label class="f">N° del pedido de traslado<input data-ff-po value="${esc(f.pedidoSap)}" placeholder="6000288360" autocomplete="off"></label>` : ''}
-        ${['interlocutor', 'grupo'].includes(f.desde) ? `<label class="f">N° de la entrega<input data-ff-entrega value="${esc(f.entrega)}" placeholder="8705817265" autocomplete="off"></label>` : ''}
-      </div>
-      <p class="small muted" style="margin:0">${f.desde === 'pedido' ? 'Hace las cuatro etapas. Si algo falla a la mitad, el aviso trae los números ya creados para retomar desde la etapa que falló sin duplicar nada.'
-        : 'Retoma con lo que ya existe en SAP: no vuelve a crear las etapas anteriores.'} Mientras corre, no uses el mouse ni el teclado sobre SAP.</p>
-      <div class="row"><button type="button" class="btn primary" data-ff="ensayo" ${ffPuedeCrear() ? '' : 'disabled'}>Ensayo (no graba)</button>
-        <button type="button" class="btn" data-ff="crear" ${ffPuedeCrear() ? '' : 'disabled'}>Crear en SAP</button></div>
-    </div></section>` : '';
+  const f = UI.ff;
   return `<div class="vev ff" data-k="fulfillment">
     <div class="vev-cab"><div><h1>Pedidos Fulfillment</h1>
-      <p class="small muted">Sube la plantilla con los productos: crea el pedido de traslado, su entrega, deja el interlocutor y arma el grupo de transporte. Cada dato se busca por el nombre de su columna, así que se puede reordenar o agregar columnas sin que se caiga.</p></div></div>
-    <section class="panel"><div class="panel-b row">
-      <label class="btn primary" title="Excel con los datos del pedido y la tabla de productos">${ICON.file} ${f.leyendo ? 'Leyendo…' : (p ? 'Subir otra plantilla' : 'Subir plantilla')}<input type="file" accept=".xlsx,.xlsm,.xls,.csv" data-ff-archivo hidden></label>
-      <a class="btn quiet" href="/api/fulfillment/plantilla">Descargar plantilla</a></div></section>
-    ${avisos}${datos}${accion}${error}${resultado}</div>`;
+      <p class="small muted">Sube una planilla por pedido (SKU y cantidad). Cada pedido lleva su fecha, su referencia y su cubicaje; en SAP crea el pedido de traslado, su entrega, el interlocutor y el grupo de transporte.</p></div></div>
+    <section class="panel"><div class="panel-b stack">
+      <div class="row">
+        <label class="btn primary" title="Una planilla Excel por pedido; puedes elegir varias a la vez">${ICON.file} ${f.leyendo ? 'Leyendo…' : 'Subir pedidos'}<input type="file" accept=".xlsx,.xlsm,.xls,.csv" multiple data-ff-archivo hidden></label>
+        <a class="btn quiet" href="/api/fulfillment/plantilla">Descargar planilla</a></div>
+      <dl class="ff-datos">${FF_FIJOS.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl></div></section>
+    ${f.error ? `<div class="panel"><div class="panel-b"><span class="tag err">No se pudo</span> ${esc(f.error)}</div></div>` : ''}
+    ${f.pedidos.map((p, i) => ffTarjeta(p, i + 1)).join('')}
+    ${f.pedidos.length ? '' : `<div class="panel empty"><h3>Aún no hay pedidos</h3><p>Sube la planilla de un pedido para cubicarlo y crearlo en SAP.</p></div>`}</div>`;
 }
 
-async function ffLeer(archivo){
-  if (!archivo) return;
-  const f = UI.ff; f.leyendo = true; f.error = ''; f.resultado = null; render();
-  try {
-    const fd = new FormData(); fd.append('file', archivo);
-    const r = await fetch('/api/fulfillment/leer', {method: 'POST', body: fd, headers: cab()});
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'No se pudo leer el archivo.');
-    f.pedido = d.pedido; f.errores = d.errores || []; f.avisos = d.avisos || []; f.lectura = d.lectura || null; f.archivo = archivo.name;
-    f.desde = 'pedido'; f.pedidoSap = d.pedido_sap || ''; f.entrega = d.entrega || '';
-    toast(f.errores.length ? 'Leí el archivo, pero hay cosas por corregir' : `${fmt(d.pedido.lineas.length)} productos leídos`);
-  } catch(e){ f.error = e.message === 'Failed to fetch' ? 'Sin conexión con el servidor. Revisa que run.bat siga abierto.' : e.message; }
+async function ffLeer(archivos){
+  const f = UI.ff, lista = [...(archivos || [])]; if (!lista.length) return;
+  f.leyendo = true; f.error = ''; render();
+  for (const archivo of lista){
+    try {
+      const fd = new FormData(); fd.append('file', archivo);
+      const r = await fetch('/api/fulfillment/leer', {method: 'POST', body: fd, headers: cab()});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'No se pudo leer el archivo.');
+      const p = {id: 'p' + Date.now().toString(36) + (++f.seq), archivo: archivo.name, pedido: d.pedido, errores: d.errores || [], avisos: d.avisos || [],
+        fecha: '', referencia: '', vehiculo: 'rampla', cub: null, cubCalc: false, cubError: '', cam: 0, desde: 'pedido', pedidoSap: d.pedido_sap || '', entrega: d.entrega || '',
+        resultado: null, error: '', sapCorriendo: false};
+      f.pedidos.push(p);
+      if (!p.errores.length && p.pedido.lineas.length) ffCubicar(p);
+    } catch(e){ f.error = `${archivo.name}: ${e.message === 'Failed to fetch' ? 'Sin conexión con el servidor. Revisa que run.bat siga abierto.' : e.message}`; }
+  }
   f.leyendo = false; render();
+  toast(`${fmt(f.pedidos.length)} ${f.pedidos.length === 1 ? 'pedido cargado' : 'pedidos cargados'}`);
 }
 
-async function ffEjecutar(ensayo){
-  const f = UI.ff; if (!ffPuedeCrear()) return;
+let _ffGen = 0;
+async function ffCubicar(p){
+  const gen = p.gen = ++_ffGen;
+  p.cubCalc = true; p.cubError = ''; render();
+  try {
+    const d = await api('POST', '/fulfillment/cubicaje', {id: p.id, vista: p.vehiculo, lineas: p.pedido.lineas.map(l => ({sku: l.sku, qty: l.qty}))});
+    if (p.gen === gen && ffPedido(p.id)){ p.cub = d; p.cam = 0; if (!UI.ff.abierto) UI.ff.abierto = p.id; }
+  } catch(e){ if (p.gen === gen) p.cubError = e.message; }
+  if (p.gen === gen) p.cubCalc = false;
+  render();
+}
+
+async function ffEjecutar(p, ensayo){
+  if (!ffPuede(p)) return;
   if (!ensayo){
     const r = await preguntar({titulo: 'Crear en SAP', ok: 'Crear en SAP', peligro: true,
-      texto: `Esto <b>graba en SAP</b> (${f.desde === 'pedido' ? `un pedido de traslado con ${f.pedido.lineas.length} líneas, su entrega y su grupo` : 'las etapas desde «' + FF_ETAPAS.find(x => x[0] === f.desde)[1] + '»'}) y no se puede deshacer. ¿Hiciste antes el ensayo?`});
+      texto: `Esto <b>graba en SAP</b> (${p.desde === 'pedido' ? `un pedido de traslado con ${p.pedido.lineas.length} líneas, su entrega y su grupo` : 'las etapas desde «' + FF_ETAPAS.find(x => x[0] === p.desde)[1] + '»'}) y no se puede deshacer. ¿Hiciste antes el ensayo?`});
     if (!r) return toast('Cancelado');
   }
-  f.error = ''; f.resultado = null;
-  try { UI.job = await api('POST', '/sap/fulfillment', {pedido: f.pedido, ensayo, desde: f.desde, pedido_sap: f.pedidoSap, entrega: f.entrega}); render(); }
-  catch(e){ f.error = e.message; render(); return; }
+  p.error = ''; p.resultado = null; p.sapCorriendo = true;
+  const pedido = {...p.pedido, fecha: p.fecha, descripcion: p.referencia.trim()};
+  try { UI.job = await api('POST', '/sap/fulfillment', {pedido, ensayo, desde: p.desde, pedido_sap: p.pedidoSap, entrega: p.entrega}); render(); }
+  catch(e){ p.error = e.message; p.sapCorriendo = false; render(); return; }
   await seguirJob();
+  p.sapCorriendo = false;
   if (UI.job && UI.job.estado === 'ok'){
-    f.resultado = UI.job.datos || {ensayo, mensaje: 'Listo.'};
-    if (!ensayo){ if (f.resultado.pedido_sap) f.pedidoSap = f.resultado.pedido_sap; if (f.resultado.entrega) f.entrega = f.resultado.entrega; }
-    Avisos.agregar('ok', ensayo ? 'Ensayo de pedido Fulfillment terminado' : 'Pedido Fulfillment creado en SAP', f.resultado.mensaje || '');
+    p.resultado = UI.job.datos || {ensayo, mensaje: 'Listo.'};
+    if (!ensayo){ if (p.resultado.pedido_sap) p.pedidoSap = p.resultado.pedido_sap; if (p.resultado.entrega) p.entrega = p.resultado.entrega; }
+    Avisos.agregar('ok', ensayo ? 'Ensayo de pedido Fulfillment terminado' : 'Pedido Fulfillment creado en SAP', p.resultado.mensaje || '');
   } else if (UI.job){
-    f.error = UI.job.error || 'SAP no terminó el proceso.';
-    Avisos.agregar('error', 'Pedido Fulfillment: se detuvo', f.error);
+    p.error = UI.job.error || 'SAP no terminó el proceso.';
+    Avisos.agregar('error', 'Pedido Fulfillment: se detuvo', p.error);
   }
+  render();
+}
+
+function ffQuitar(p){
+  UI.ff.pedidos = UI.ff.pedidos.filter(x => x.id !== p.id);
+  if (UI.ff.abierto === p.id) UI.ff.abierto = (UI.ff.pedidos.find(x => x.cub) || {}).id || null;
+  api('DELETE', '/fulfillment/cubicaje/' + encodeURIComponent(p.id)).catch(() => {});      // el cubicaje guardado ya no hace falta
   render();
 }
 
 document.addEventListener('click', ev => {
   if (UI.view !== 'fulfillment') return;
   const t = ev.target.closest && ev.target.closest('[data-ff]'); if (!t) return;
-  if (t.dataset.ff === 'ensayo') ffEjecutar(true); else if (t.dataset.ff === 'crear') ffEjecutar(false);
+  const card = t.closest('[data-ff-id]'), p = card && ffPedido(card.dataset.ffId); if (!p) return;
+  const a = t.dataset.ff;
+  if (a === 'ensayo') ffEjecutar(p, true);
+  else if (a === 'crear') ffEjecutar(p, false);
+  else if (a === 'quitar') ffQuitar(p);
+  else if (a === 'ver3d'){ UI.ff.abierto = UI.ff.abierto === p.id ? null : p.id; render(); }
+  else if (a === 'cam'){ p.cam = +t.dataset.i; Visor.camion(p.cam, Visor.frames().find(x => x.dataset.visor === 'ff:' + p.id)); render(); }
 });
 document.addEventListener('change', ev => {
   const i = ev.target; if (UI.view !== 'fulfillment' || !i.dataset) return;
-  if (i.dataset.ffArchivo !== undefined){ ffLeer(i.files[0]); i.value = ''; }
-  else if (i.dataset.ffDesde !== undefined){ UI.ff.desde = i.value; render(); }
+  if (i.dataset.ffArchivo !== undefined){ ffLeer(i.files); i.value = ''; return; }
+  const card = i.closest('[data-ff-id]'), p = card && ffPedido(card.dataset.ffId); if (!p) return;
+  if (i.dataset.ffDesde !== undefined){ p.desde = i.value; render(); }
+  else if (i.dataset.ffVeh !== undefined){ p.vehiculo = i.value; if (!p.errores.length) ffCubicar(p); }
 });
 document.addEventListener('input', ev => {
   const i = ev.target; if (UI.view !== 'fulfillment' || !i.dataset) return;
-  if (i.dataset.ffPo !== undefined){ UI.ff.pedidoSap = i.value.trim(); }
-  else if (i.dataset.ffEntrega !== undefined){ UI.ff.entrega = i.value.trim(); }
+  const card = i.closest('[data-ff-id]'), p = card && ffPedido(card.dataset.ffId); if (!p) return;
+  if (i.dataset.ffFecha !== undefined) p.fecha = i.value;
+  else if (i.dataset.ffRef !== undefined) p.referencia = i.value;
+  else if (i.dataset.ffPo !== undefined) p.pedidoSap = i.value.trim();
+  else if (i.dataset.ffEntrega !== undefined) p.entrega = i.value.trim();
   else return;
-  const ok = ffPuedeCrear();
-  document.querySelectorAll('[data-ff]').forEach(b => { b.disabled = !ok; });
+  const ok = ffPuede(p);                                      // sin redibujar: solo los botones y el aviso de lo que falta de ESTE pedido
+  card.querySelectorAll('[data-ff="ensayo"], [data-ff="crear"]').forEach(b => { b.disabled = !ok; });
+  const falta = card.querySelector('[data-ff-falta]'); if (falta) falta.textContent = ffFalta(p);
 });

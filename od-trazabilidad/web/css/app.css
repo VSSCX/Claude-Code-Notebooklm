@@ -1527,3 +1527,6 @@ tr.etq-dif td{background:var(--warn-soft)}
 .ff-datos{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px 18px;margin:0}
 .ff-datos dt{font-size:var(--t-xs);color:var(--muted);margin:0 0 1px}
 .ff-datos dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.ff-3d{display:flex;flex-direction:column;gap:8px}
+.ff-3d .visor-caja{flex:none;height:460px}
+.ff-ped .fgrid{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}

@@ -3,8 +3,9 @@
 El Excel de siempre dependía de que cada dato estuviera en una celda exacta (C6, G2, H8...): con cambiar una columna de lugar
 se caía. Aquí cada dato se busca por el NOMBRE de su encabezado, esté donde esté:
 
-- Los datos del pedido (tipo, centro, organización de compras, interlocutor, descripción del grupo...) son pares «nombre / valor»:
-  el valor es la celda de la derecha o, si está vacía, la de abajo.
+- Los datos fijos del cliente (PARIS MKP: lote, almacenes, centro, interlocutor...) están en PERFIL_PARIS_MKP y ya vienen puestos; si
+  la planilla trae alguno como par «nombre / valor» (la celda de la derecha o, si está vacía, la de abajo), manda la planilla.
+- La fecha y la referencia del pedido las ingresa quien lo carga en el módulo, una por pedido.
 - Las líneas son una tabla cuya fila de encabezados se ubica sola (la fila que trae «SKU» y la cantidad); las columnas pueden
   venir en cualquier orden y con otros nombres parecidos, y las que sobran se ignoran.
 """
@@ -46,23 +47,11 @@ ALIAS_LINEA = {
     "centro": ["centro", "ce", "centro destino", "centro de destino"],
     "almacen_destino": ["almacen destino", "almacen de destino", "destino", "alm destino"],
 }
-DEFECTOS = {"tipo_pedido": "ZUB", "org_compras": "CCT1", "grupo_compras": "TAE", "sociedad": "TC04",
-            "interlocutor_funcion": "AG", "almacen_grupo": "CD3"}
-ETIQUETAS = [   # (campo, nombre en la plantilla, ejemplo, ayuda)
-    ("tipo_pedido", "Tipo pedido", "ZUB", "Clase del pedido de traslado (ZUB)."),
-    ("centro_suministrador", "Centro suministrador", "CE02", "Centro que despacha."),
-    ("org_compras", "Org. compras", "CCT1", ""),
-    ("grupo_compras", "Grupo compras", "TAE", ""),
-    ("sociedad", "Sociedad", "TC04", ""),
-    ("centro_destino", "Centro destino", "CE02", "Se usa en las líneas que no traen su propio centro."),
-    ("almacen_origen", "Almacén origen", "EC01", "Se usa en las líneas que no traen su propio almacén de origen."),
-    ("almacen_destino", "Almacén destino", "MKPA", "Se usa en las líneas que no traen su propio almacén de destino."),
-    ("interlocutor_funcion", "Función interlocutor", "AG", "Función que se cambia en la entrega (AG, SP...)."),
-    ("interlocutor_codigo", "Interlocutor", "PTC02", "Código del interlocutor que queda en la entrega."),
-    ("descripcion", "Descripción grupo", "PFULL MKP00004633 23.12 14:30", "Texto (referencia) del grupo de transporte."),
-    ("almacen_grupo", "Almacén grupo", "CD3", "Número de almacén del grupo de transporte."),
-]
-ENCABEZADO_LINEAS = ["SKU", "Cantidad", "Lote", "Fecha", "Almacén origen", "Centro", "Almacén destino"]
+# Lo que es igual en todos los pedidos de PARIS MKP: lo que antes se repetía en cada Excel.
+PERFIL_PARIS_MKP = {"tipo_pedido": "ZUB", "centro_suministrador": "CE02", "org_compras": "CCT1", "grupo_compras": "TAE", "sociedad": "TC04",
+                    "centro_destino": "CE02", "almacen_origen": "EC01", "almacen_destino": "MKPA", "lote": "LOTE1",
+                    "interlocutor_funcion": "AG", "interlocutor_codigo": "PTC02", "almacen_grupo": "CD3"}
+ENCABEZADO_LINEAS = ["SKU", "Cantidad"]
 REQUERIDOS = ("tipo_pedido", "centro_suministrador", "org_compras", "grupo_compras", "sociedad")
 
 
@@ -79,16 +68,32 @@ class LineaFF:
 
 @dataclass
 class PedidoFF:
-    tipo_pedido: str = "ZUB"
-    centro_suministrador: str = ""
-    org_compras: str = "CCT1"
-    grupo_compras: str = "TAE"
-    sociedad: str = "TC04"
-    interlocutor_funcion: str = "AG"
-    interlocutor_codigo: str = ""
-    descripcion: str = ""
-    almacen_grupo: str = "CD3"
+    tipo_pedido: str = PERFIL_PARIS_MKP["tipo_pedido"]
+    centro_suministrador: str = PERFIL_PARIS_MKP["centro_suministrador"]
+    org_compras: str = PERFIL_PARIS_MKP["org_compras"]
+    grupo_compras: str = PERFIL_PARIS_MKP["grupo_compras"]
+    sociedad: str = PERFIL_PARIS_MKP["sociedad"]
+    centro_destino: str = PERFIL_PARIS_MKP["centro_destino"]
+    almacen_origen: str = PERFIL_PARIS_MKP["almacen_origen"]
+    almacen_destino: str = PERFIL_PARIS_MKP["almacen_destino"]
+    lote: str = PERFIL_PARIS_MKP["lote"]
+    interlocutor_funcion: str = PERFIL_PARIS_MKP["interlocutor_funcion"]
+    interlocutor_codigo: str = PERFIL_PARIS_MKP["interlocutor_codigo"]
+    almacen_grupo: str = PERFIL_PARIS_MKP["almacen_grupo"]
+    fecha: str = ""                    # la del pedido (la ingresa quien lo carga): dd.mm.aaaa, o aaaa-mm-dd del campo de fecha
+    descripcion: str = ""              # la referencia del grupo (también la ingresa quien lo carga)
     lineas: list[LineaFF] = field(default_factory=list)
+
+    def completar(self) -> PedidoFF:
+        """Cada línea toma lo del pedido que no trae propio (lote, fecha, almacenes y centro): así SAP recibe todo en cada línea."""
+        self.fecha = _fecha(self.fecha) if str(self.fecha or "").strip() else ""
+        for ln in self.lineas:
+            ln.lote = ln.lote or self.lote
+            ln.fecha = ln.fecha or self.fecha
+            ln.almacen_origen = ln.almacen_origen or self.almacen_origen
+            ln.centro = ln.centro or self.centro_destino
+            ln.almacen_destino = ln.almacen_destino or self.almacen_destino
+        return self
 
     def a_dict(self) -> dict:
         return asdict(self)
@@ -264,12 +269,6 @@ def leer_plantilla(contenido: bytes, nombre: str = "plantilla.xlsx") -> LecturaF
         ln = LineaFF(sku=sku, qty=qty, lote=_texto(vals.get("lote")), fecha=_fecha(vals.get("fecha")),
                      almacen_origen=_texto(vals.get("almacen_origen")).upper(), centro=_texto(vals.get("centro")).upper(),
                      almacen_destino=_texto(vals.get("almacen_destino")).upper())
-        if not ln.centro and cab.get("centro_destino"):
-            ln.centro = cab["centro_destino"].upper()
-        if not ln.almacen_origen and cab.get("almacen_origen"):
-            ln.almacen_origen = cab["almacen_origen"].upper()
-        if not ln.almacen_destino and cab.get("almacen_destino"):
-            ln.almacen_destino = cab["almacen_destino"].upper()
         p.lineas.append(ln)
     # Las líneas del mismo SKU, lote, fecha y destinos se juntan: SAP las ve como una sola posición
     unidas: dict[tuple, LineaFF] = {}
@@ -282,66 +281,71 @@ def leer_plantilla(contenido: bytes, nombre: str = "plantilla.xlsx") -> LecturaF
             unidas[k] = ln
     p.lineas = list(unidas.values())
     lec.avisos = list(dict.fromkeys(lec.avisos))
+    p.completar()
     errores = validar(p)
     lec.errores += [e for e in errores if e not in lec.errores]
     return lec
 
 
-def validar(p: PedidoFF) -> list[str]:
-    """Lo mínimo para que SAP acepte el pedido: sin esto el script se detendría a la mitad."""
+def validar(p: PedidoFF, para_sap: bool = False) -> list[str]:
+    """Lo mínimo para que SAP acepte el pedido: sin esto el script se detendría a la mitad.
+
+    Al leer la planilla solo se revisan los productos; con `para_sap` (justo antes de crear) también la fecha y la referencia,
+    que las ingresa quien carga el pedido."""
     errores = []
     nombres = {"tipo_pedido": "Tipo pedido", "centro_suministrador": "Centro suministrador", "org_compras": "Org. compras",
                "grupo_compras": "Grupo compras", "sociedad": "Sociedad"}
     for campo in REQUERIDOS:
         if not str(getattr(p, campo) or "").strip():
-            errores.append(f"Falta «{nombres[campo]}» en la plantilla.")
+            errores.append(f"Falta «{nombres[campo]}».")
     if not p.lineas:
         errores.append("El pedido no tiene líneas con SKU y cantidad.")
     for i, ln in enumerate(p.lineas, 1):
         for campo, nombre in (("centro", "Centro"), ("almacen_destino", "Almacén destino")):
             if not getattr(ln, campo):
-                errores.append(f"La línea {i} (SKU {ln.sku}) no tiene «{nombre}» (ni línea ni valor general en la plantilla).")
+                errores.append(f"La línea {i} (SKU {ln.sku}) no tiene «{nombre}».")
                 break
+    if para_sap:
+        if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}", p.fecha or ""):
+            errores.append("Falta la fecha del pedido.")
+        if not str(p.descripcion or "").strip():
+            errores.append("Falta la referencia del pedido.")
     return errores[:20]
 
 
 def plantilla_excel() -> bytes:
-    """La plantilla de la plataforma: hoja «Pedido» (datos) y hoja «Líneas» (tabla)."""
+    """La planilla de la plataforma: una hoja con SKU y Cantidad (lo demás es fijo para PARIS MKP o lo ingresa quien carga el pedido)."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     wb = Workbook()
     ws = wb.active
-    ws.title = "Pedido"
-    ws.append(["Dato", "Valor", "Qué es"])
-    for _campo, nombre, ejemplo, ayuda in ETIQUETAS:
-        ws.append([nombre, ejemplo, ayuda])
-    ln = wb.create_sheet("Líneas")
-    ln.append(ENCABEZADO_LINEAS)
-    ln.append(["240087725", 5, "LOTE1", "23.12.2026", "EC01", "CE02", "MKPA"])
-    ln.append(["240081722", 5, "LOTE1", "23.12.2026", "EC01", "CE02", "MKPA"])
-    for hoja, ancho in ((ws, (24, 34, 70)), (ln, (14, 11, 10, 13, 16, 10, 16))):
-        for celda in hoja[1]:
-            celda.font = Font(bold=True, color="FFFFFF")
-            celda.fill = PatternFill("solid", fgColor="1A2B4A")
-            celda.alignment = Alignment(horizontal="center")
-        for i, a in enumerate(ancho):
-            hoja.column_dimensions["ABCDEFG"[i]].width = a
-        hoja.freeze_panes = "A2"
+    ws.title = "Productos"
+    ws.append(ENCABEZADO_LINEAS)
+    ws.append(["240087725", 5])
+    ws.append(["240081722", 5])
+    for celda in ws[1]:
+        celda.font = Font(bold=True, color="FFFFFF")
+        celda.fill = PatternFill("solid", fgColor="1A2B4A")
+        celda.alignment = Alignment(horizontal="center")
+    ws.column_dimensions["A"].width = 16
+    ws.column_dimensions["B"].width = 12
+    ws.freeze_panes = "A2"
     ayuda = wb.create_sheet("Cómo se usa")
+    fijos = PERFIL_PARIS_MKP
     for linea in [
-        "Pedidos Fulfillment",
+        "Pedidos Fulfillment (PARIS MKP)",
         "",
-        "1. En la hoja «Pedido» van los datos generales (uno por fila: nombre y valor). Pueden estar en cualquier orden.",
-        "2. En la hoja «Líneas» va una fila por producto: SKU y Cantidad son obligatorios; Lote y Fecha, si SAP los pide.",
-        "3. Centro, Almacén origen y Almacén destino pueden ir en cada línea o una sola vez en la hoja «Pedido».",
-        "4. Las columnas se buscan por su nombre: se pueden mover, agregar otras o cambiar el orden sin que se caiga.",
-        "5. La Fecha va como dd.mm.aaaa (o como fecha de Excel).",
-        "6. Primero se hace un ENSAYO (llena el pedido en SAP y sale sin grabar); recién después se crea de verdad.",
+        "1. Una fila por producto en la hoja «Productos»: SKU y Cantidad. Las columnas se buscan por su nombre: se pueden mover o agregar otras.",
+        (f"2. Ya vienen fijos: lote {fijos['lote']}, almacén de procedencia {fijos['almacen_origen']}, almacén de destino "
+         f"{fijos['almacen_destino']}, centro {fijos['centro_destino']}, interlocutor {fijos['interlocutor_funcion']} {fijos['interlocutor_codigo']}."),
+        "3. La fecha y la referencia del pedido se ingresan en el módulo, una por cada pedido que subas.",
+        "4. Cada pedido se cubica al subirlo, para ver cuántas ramplas o camiones lleva y cómo queda cargado.",
+        "5. Primero se hace un ENSAYO (llena el pedido en SAP y sale sin grabar); recién después se crea de verdad.",
         "",
         "Qué hace al crear: pedido de traslado (ME21N) → entrega (VL10B) → interlocutor de la entrega (VL02N) → grupo de transporte (VL06).",
     ]:
         ayuda.append([linea])
-    ayuda.column_dimensions["A"].width = 120
+    ayuda.column_dimensions["A"].width = 130
     ayuda["A1"].font = Font(bold=True, size=13)
     buf = io.BytesIO()
     wb.save(buf)

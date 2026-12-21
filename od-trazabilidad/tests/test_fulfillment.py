@@ -24,14 +24,26 @@ def _xlsx(filas, hoja="Hoja1"):
 
 
 # ---------------------------------------------------------------- plantilla, sin celdas fijas
-def test_la_plantilla_de_la_plataforma_se_lee_completa():
+def test_la_planilla_solo_trae_sku_y_cantidad_y_el_resto_es_fijo_de_paris_mkp():
     lec = fulfillment.leer_plantilla(fulfillment.plantilla_excel(), "p.xlsx")
     p = lec.pedido
-    assert not lec.errores and len(p.lineas) == 2
-    assert (p.tipo_pedido, p.centro_suministrador, p.interlocutor_funcion, p.interlocutor_codigo) == ("ZUB", "CE02", "AG", "PTC02")
-    assert p.descripcion == "PFULL MKP00004633 23.12 14:30" and p.almacen_grupo == "CD3"
-    assert p.lineas[0].sku == "240087725" and p.lineas[0].qty == 5 and p.lineas[0].fecha == "23.12.2026"
-    assert p.lineas[0].almacen_origen == "EC01" and p.lineas[0].centro == "CE02" and p.lineas[0].almacen_destino == "MKPA"
+    assert not lec.errores and len(p.lineas) == 2 and list(lec.columnas) == ["sku", "qty"]
+    assert (p.tipo_pedido, p.centro_suministrador, p.interlocutor_funcion, p.interlocutor_codigo, p.almacen_grupo) == ("ZUB", "CE02", "AG", "PTC02", "CD3")
+    assert p.lineas[0].sku == "240087725" and p.lineas[0].qty == 5
+    assert (p.lineas[0].lote, p.lineas[0].almacen_origen, p.lineas[0].centro, p.lineas[0].almacen_destino) == ("LOTE1", "EC01", "CE02", "MKPA")
+    assert not p.fecha and not p.descripcion                       # la fecha y la referencia las ingresa quien carga cada pedido
+
+
+def test_la_fecha_y_la_referencia_de_cada_pedido_van_a_todas_sus_lineas():
+    p = fulfillment.leer_plantilla(fulfillment.plantilla_excel(), "p.xlsx").pedido
+    assert any("fecha" in e for e in fulfillment.validar(p, para_sap=True)) and any("referencia" in e for e in fulfillment.validar(p, para_sap=True))
+    p.fecha, p.descripcion = "2026-12-23", "PFULL MKP00004633 23.12 14:30"           # el campo de fecha entrega aaaa-mm-dd
+    p.completar()
+    assert p.fecha == "23.12.2026" and {ln.fecha for ln in p.lineas} == {"23.12.2026"} and not fulfillment.validar(p, para_sap=True)
+    # un dato que la planilla trae propio manda sobre lo fijo
+    filas = [["Almacén destino", "MKPB"], [None], ["SKU", "Cantidad"], ["240087725", 5]]
+    lec = fulfillment.leer_plantilla(_xlsx(filas), "x.xlsx")
+    assert lec.pedido.lineas[0].almacen_destino == "MKPB" and lec.pedido.lineas[0].almacen_origen == "EC01"
 
 
 def test_cambiar_el_layout_no_rompe_la_lectura():
@@ -60,14 +72,13 @@ def test_cambiar_el_layout_no_rompe_la_lectura():
 def test_la_plantilla_avisa_lo_que_falta_antes_de_tocar_sap():
     sin_tabla = fulfillment.leer_plantilla(_xlsx([["Nada", "útil"]]), "x.xlsx")
     assert "tabla de líneas" in sin_tabla.errores[0]
-    # falta el centro de cada línea y el centro suministrador
     lec = fulfillment.leer_plantilla(_xlsx([["SKU", "Cantidad"], ["240087725", 5]]), "x.xlsx")
-    assert any("Centro suministrador" in e for e in lec.errores) and any("«Centro»" in e for e in lec.errores)
+    assert not lec.errores                                          # lo demás es fijo de PARIS MKP
     # cantidad que no es número
     lec = fulfillment.leer_plantilla(_xlsx([["SKU", "Cantidad"], ["1", "abc"]]), "x.xlsx")
     assert any("no es una cantidad" in e for e in lec.errores)
     # SKU repetido: se suman
-    lec = fulfillment.leer_plantilla(_xlsx([["SKU", "Cantidad", "Centro"], ["1", 2, "CE02"], ["1", 3, "CE02"]]), "x.xlsx")
+    lec = fulfillment.leer_plantilla(_xlsx([["SKU", "Cantidad"], ["1", 2], ["1", 3]]), "x.xlsx")
     assert [x.qty for x in lec.pedido.lineas] == [5] and lec.avisos
 
 
@@ -400,7 +411,7 @@ def test_api_plantilla_y_lectura(c):  # noqa: F811
     r = c.post("/api/fulfillment/leer", files={"file": ("p.xlsx", r.content)})
     d = r.json()
     assert r.status_code == 200 and not d["errores"] and len(d["pedido"]["lineas"]) == 2
-    assert d["lectura"]["columnas"]["qty"] == "Cantidad"
+    assert d["lectura"]["columnas"]["qty"] == "Cantidad" and d["pedido"]["lineas"][0]["almacen_destino"] == "MKPA"
 
 
 def test_api_crea_en_sap_con_ensayo_por_defecto_y_avisa_lo_ya_creado(c, monkeypatch):  # noqa: F811
@@ -413,7 +424,7 @@ def test_api_crea_en_sap_con_ensayo_por_defecto_y_avisa_lo_ya_creado(c, monkeypa
         return sap_fulfillment.ResultadoFF(ok=True, ensayo=ensayo, etapa="pedido", pedido_sap="" if ensayo else "6000288360", mensaje="ok")
 
     monkeypatch.setattr(sap_fulfillment, "procesar", falso)
-    pedido = _pedido(2).a_dict()
+    pedido = {**_pedido(2).a_dict(), "fecha": "2026-12-23"}
     t = _esperar_job(c, c.post("/api/sap/fulfillment", json={"pedido": pedido}).json()["id"])
     assert t["estado"] == "ok" and vistos["ensayo"] is True and vistos["lineas"] == 2        # sin pedir nada, es ensayo
     t = _esperar_job(c, c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": False}).json()["id"])
@@ -423,6 +434,10 @@ def test_api_crea_en_sap_con_ensayo_por_defecto_y_avisa_lo_ya_creado(c, monkeypa
     assert t["estado"] == "error" and "sin stock" in t["error"] and "Ya existe en SAP: pedido 6000288360" in t["error"]
     # validaciones antes de tocar SAP
     assert c.post("/api/sap/fulfillment", json={"pedido": {"lineas": []}}).status_code == 422
+    sin_fecha = c.post("/api/sap/fulfillment", json={"pedido": _pedido(1).a_dict()})
+    assert sin_fecha.status_code == 422 and "fecha" in sin_fecha.json()["detail"]
+    sin_ref = c.post("/api/sap/fulfillment", json={"pedido": {**pedido, "descripcion": ""}})
+    assert sin_ref.status_code == 422 and "referencia" in sin_ref.json()["detail"]
     assert c.post("/api/sap/fulfillment", json={"pedido": pedido, "desde": "entrega"}).status_code == 422
     assert c.post("/api/sap/fulfillment", json={"pedido": pedido, "desde": "grupo"}).status_code == 422
     assert c.post("/api/sap/fulfillment", json={"pedido": pedido, "desde": "nada"}).status_code == 422
@@ -452,3 +467,27 @@ def test_las_cantidades_escritas_con_formato_chileno_se_leen_bien():
     num = fulfillment._numero
     assert num("1.500") == 1500 and num("1.234,5") == 1234.5 and num("2,5") == 2.5 and num("12") == 12 and num("abc") is None
     assert num(7) == 7 and num(True) is None and num("") is None
+
+
+def test_cada_pedido_tiene_su_cubicaje_sin_pisar_el_cubicador_libre(c, tmp_path):  # noqa: F811
+    from .test_api import _medidas_vev
+    skus = _medidas_vev(c, tmp_path)
+    libre = c.post("/api/cubicaje-libre", json={"lineas": [{"sku": skus[0], "qty": 3}], "modo": "MDA"}).json()
+    a = c.post("/api/fulfillment/cubicaje", json={"id": "pa1", "lineas": [{"sku": s, "qty": 4} for s in skus[:3]]})
+    b = c.post("/api/fulfillment/cubicaje", json={"id": "pb2", "vista": "camion50", "lineas": [{"sku": skus[5], "qty": 2}]})
+    assert a.status_code == 200 and b.status_code == 200
+    da, db = a.json(), b.json()
+    assert sum(f["unidades"] for f in da["filas"]) == 12 and sum(f["unidades"] for f in db["filas"]) == 2
+    assert da["camiones"][0]["tipo"].lower().startswith("rampla") and db["camiones"][0]["tipo"].lower().startswith("camion")
+    assert da["visor"] != db["visor"] and da["visor"].split("/")[-1].startswith("ff_pa1_")      # cada pedido, su propio visor
+    # el cubicador libre sigue con lo suyo
+    assert c.get("/api/cubicaje-libre").json()["visor"] == libre["visor"]
+    # sin productos o sin id no se cubica; al quitar el pedido se olvida su cubicaje y sus archivos
+    assert c.post("/api/fulfillment/cubicaje", json={"id": "pa1", "lineas": []}).status_code == 422
+    assert c.delete("/api/fulfillment/cubicaje/pa1").status_code == 204
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.models import Config
+    assert not list(__import__("pathlib").Path(settings.visores_dir).glob("ff_pa1_*"))
+    with SessionLocal() as s:
+        assert s.get(Config, "cubicaje_ff_pa1") is None and s.get(Config, "cubicaje_ff_pb2") is not None

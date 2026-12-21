@@ -177,6 +177,15 @@ def _avisos_reparto(lineas: list, pre: list) -> list[str]:
 ESPACIOS = {"libre": ("cubicaje_libre", "libre"), "vev": ("cubicaje_vev", "vev")}      # espacio -> (clave guardada, nombre de sus archivos del visor)
 
 
+def espacio_de(espacio: str) -> tuple[str, str]:
+    """(clave guardada, nombre de los archivos del visor) de un espacio. Cada pedido de Fulfillment («ff:<id>») tiene el suyo, así
+    sus cubicajes no pisan el del cubicador libre ni se pisan entre sí."""
+    if espacio.startswith("ff:"):
+        ident = "".join(ch for ch in espacio[3:] if ch.isalnum())[:24] or "x"
+        return f"cubicaje_ff_{ident}", f"ff_{ident}"
+    return ESPACIOS[espacio]
+
+
 @router.post("/cubicaje-libre")
 def cubicaje_libre(body: dict, s: Session = Depends(get_session)):
     return cubicar_carga(body, s, "libre")
@@ -187,7 +196,7 @@ def cubicar_carga(body: dict, s: Session, espacio: str = "libre"):
 
     Con reparto por sucursal (predistribuido), las unidades por SKU son el tope de carga.
     """
-    clave_doc, nombre_visor = ESPACIOS[espacio]
+    clave_doc, nombre_visor = espacio_de(espacio)
     es_vev = espacio == "vev"
     from datetime import date as _date
 
