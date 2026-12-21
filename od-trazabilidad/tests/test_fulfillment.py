@@ -1,0 +1,427 @@
+"""Pedidos Fulfillment: la plantilla se lee por encabezado y los scripts de SAP encuentran sus columnas por nombre de campo."""
+import io
+
+import pytest
+from openpyxl import Workbook
+
+from app import fulfillment
+from app.integrations import sap, sap_fulfillment
+from app.integrations import sap_fulfillment as ff
+
+from .test_api import _esperar_job, c  # noqa: F401  (c es un fixture)
+from .test_sap_lectura import Campo, Scroll
+
+
+def _xlsx(filas, hoja="Hoja1"):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = hoja
+    for f in filas:
+        ws.append(f)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------- plantilla, sin celdas fijas
+def test_la_plantilla_de_la_plataforma_se_lee_completa():
+    lec = fulfillment.leer_plantilla(fulfillment.plantilla_excel(), "p.xlsx")
+    p = lec.pedido
+    assert not lec.errores and len(p.lineas) == 2
+    assert (p.tipo_pedido, p.centro_suministrador, p.interlocutor_funcion, p.interlocutor_codigo) == ("ZUB", "CE02", "AG", "PTC02")
+    assert p.descripcion == "PFULL MKP00004633 23.12 14:30" and p.almacen_grupo == "CD3"
+    assert p.lineas[0].sku == "240087725" and p.lineas[0].qty == 5 and p.lineas[0].fecha == "23.12.2026"
+    assert p.lineas[0].almacen_origen == "EC01" and p.lineas[0].centro == "CE02" and p.lineas[0].almacen_destino == "MKPA"
+
+
+def test_cambiar_el_layout_no_rompe_la_lectura():
+    """Columnas en otro orden, otras columnas intercaladas, la tabla más abajo y los datos con el valor DEBAJO de la etiqueta."""
+    filas = [
+        ["Reporte de la semana", None, None],
+        [None, None, None],
+        ["Tipo pedido", "Centro suministrador", "Sociedad", "Org. compras", "Grupo compras"],
+        ["ZUB", "CE05", "TC04", "CCT1", "TAE"],
+        ["Función interlocutor", "Interlocutor", "Descripción grupo"],
+        ["SP", 338984, "PFULL 24.12 10:00"],
+        [None],
+        ["N°", "Vehículo", "Almacén destino", "Qty", "Fecha", "Lote", "SKU", "Centro", "Almacén origen"],
+        [1, "Rampla", "MKPA", 5, "24.12.2026", "LOTE1", 240087725, "CE05", "EC01"],
+        [2, "Rampla", "MKPA", "10", "2026-12-24", "LOTE1", "240081722.0", "CE05", "EC01"],
+        [3, None, None, None, None, None, None, None, None],
+    ]
+    lec = fulfillment.leer_plantilla(_xlsx(filas), "x.xlsx")
+    p = lec.pedido
+    assert not lec.errores, lec.errores
+    assert (p.centro_suministrador, p.interlocutor_funcion, p.interlocutor_codigo, p.descripcion) == ("CE05", "SP", "338984", "PFULL 24.12 10:00")
+    assert [(x.sku, x.qty, x.fecha) for x in p.lineas] == [("240087725", 5, "24.12.2026"), ("240081722", 10, "24.12.2026")]
+    assert p.lineas[1].almacen_destino == "MKPA" and p.lineas[1].almacen_origen == "EC01"
+
+
+def test_la_plantilla_avisa_lo_que_falta_antes_de_tocar_sap():
+    sin_tabla = fulfillment.leer_plantilla(_xlsx([["Nada", "útil"]]), "x.xlsx")
+    assert "tabla de líneas" in sin_tabla.errores[0]
+    # falta el centro de cada línea y el centro suministrador
+    lec = fulfillment.leer_plantilla(_xlsx([["SKU", "Cantidad"], ["240087725", 5]]), "x.xlsx")
+    assert any("Centro suministrador" in e for e in lec.errores) and any("«Centro»" in e for e in lec.errores)
+    # cantidad que no es número
+    lec = fulfillment.leer_plantilla(_xlsx([["SKU", "Cantidad"], ["1", "abc"]]), "x.xlsx")
+    assert any("no es una cantidad" in e for e in lec.errores)
+    # SKU repetido: se suman
+    lec = fulfillment.leer_plantilla(_xlsx([["SKU", "Cantidad", "Centro"], ["1", 2, "CE02"], ["1", 3, "CE02"]]), "x.xlsx")
+    assert [x.qty for x in lec.pedido.lineas] == [5] and lec.avisos
+
+
+def test_el_excel_de_siempre_tambien_se_lee_por_encabezado(tmp_path):
+    """Las líneas del Excel «Generación PT» (N°, SKU, Qty, Lote, Fecha, Origen, CE, Destino, ...) salen sin depender de la celda."""
+    filas = [[None] * 6, [None] * 6, [None] * 6,
+             ["Tipo Pedido", "Origen", "Org.compras", "Grupo compras", "Sociedad", "Destino"],
+             ["ZUB", "CE02", "CCT1", "TAE", "TC04", "CE02"],
+             [None] * 6,
+             ["N°", "SKU", "Qty", "Lote", "Fecha", "Origen", "CE", "Destino", "Almacén", "Vehículo", "Pedido", "Entrega", "Descripción", "Grupo"],
+             [1, "240087725", 5, "LOTE1", "23.12.2026", "EC01", "CE02", "MKPA", "MDA", "Rampla", 6000288360, 8705817265, "PFULL MKP00004633 23.12 14:30", 1426201]]
+    lec = fulfillment.leer_plantilla(_xlsx(filas), "x.xlsx")
+    ln = lec.pedido.lineas[0]
+    assert (ln.sku, ln.qty, ln.lote, ln.almacen_origen, ln.centro, ln.almacen_destino) == ("240087725", 5, "LOTE1", "EC01", "CE02", "MKPA")
+    assert (lec.pedido.tipo_pedido, lec.pedido.org_compras, lec.pedido.sociedad) == ("ZUB", "CCT1", "TC04")
+
+
+# ---------------------------------------------------------------- ME21N con una sesión simulada
+class Tabla:
+    def __init__(self, visibles, scroll):
+        self.VisibleRowCount = visibles
+        self.verticalScrollbar = scroll
+
+
+class Barra:
+    def __init__(self, texto="", tipo="S"):
+        self.Text, self.MessageType = texto, tipo
+
+
+class CampoTabla(Campo):
+    def __init__(self, ses, campo, fila):
+        super().__init__("")
+        self._ses, self._campo, self._fila = ses, campo, fila
+
+    @property
+    def Text(self):
+        return self._ses.filas.get(self._fila + self._ses.scroll.Position, {}).get(self._campo, "")
+
+    @Text.setter
+    def Text(self, v):
+        if hasattr(self, "_campo"):
+            self._ses.filas.setdefault(self._fila + self._ses.scroll.Position, {})[self._campo] = v
+
+
+class SesionME21N:
+    """ME21N: la tabla de posiciones con las columnas en el orden que se le pida, pocas filas visibles y scroll."""
+
+    PREFIJO = {"EMATN": "ctxt", "MENGE": "txt", "CHARG": "ctxt", "EEIND": "ctxt", "RESLO_BEZ": "ctxt", "NAME1": "ctxt", "LGOBE": "ctxt"}
+
+    def __init__(self, columnas, visibles=3, pedido="6000288360"):
+        self.columnas = columnas                      # {campo técnico: índice de columna}
+        self.visibles, self.pedido = visibles, pedido
+        self.scroll = Scroll(100, visibles)
+        self.filas: dict[int, dict] = {}
+        self.cabecera: dict[str, str] = {}
+        self.teclas: list[int] = []
+        self.okcd = Campo()
+        self.barra = Barra()
+        self.Busy = False
+        self.comandos: list[str] = []
+
+    def findById(self, ident):
+        if ident == "wnd[0]/tbar[0]/okcd":
+            return self.okcd
+        if ident == "wnd[0]":
+            return self
+        if ident == sap.BARRA_ESTADO:
+            return self.barra
+        if ident == ff.ME_TABLA:
+            return Tabla(self.visibles, self.scroll)
+        if ident.startswith(ff.ME_TABLA + "/"):
+            pref_campo, _, coord = ident[len(ff.ME_TABLA) + 1:].partition("[")
+            col, _, fila = coord.rstrip("]").partition(",")
+            for pref in ("ctxt", "txt"):
+                if pref_campo.startswith(pref + "MEPO1211-"):
+                    campo = pref_campo[len(pref) + 9:]
+                    if self.PREFIJO.get(campo) == pref and self.columnas.get(campo) == int(col) and int(fila) < self.visibles:
+                        return CampoTabla(self, campo, int(fila))
+            raise KeyError(ident)
+        for base in (ff.ME_CAB, ff.ME_ORG):
+            if ident.startswith(base + "/"):
+                c = self.cabecera.setdefault(ident.rsplit("/", 1)[1], Campo())
+                return c
+        raise KeyError(ident)                         # wnd[1] y todo lo demás
+
+    def sendVKey(self, k):
+        self.teclas.append(k)
+        if k == 0 and self.okcd.Text:
+            self.comandos.append(self.okcd.Text)
+            self.okcd.Text = ""
+        if k == 11:
+            self.barra = Barra(f"Pedido traslado entre centros creado con el número {self.pedido}")
+
+
+@pytest.fixture(autouse=True)
+def _sin_esperas(monkeypatch):
+    monkeypatch.setattr(sap.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(sap, "PAUSA_PAGINA", 0)
+
+
+def _pedido(n=7):
+    return fulfillment.PedidoFF(centro_suministrador="CE02", interlocutor_codigo="PTC02", descripcion="PFULL 23.12 14:30",
+                                lineas=[fulfillment.LineaFF(sku=f"90000{i:04d}", qty=i + 1, lote="LOTE1", fecha="23.12.2026",
+                                                            almacen_origen="EC01", centro="CE02", almacen_destino="MKPA")
+                                        for i in range(n)])
+
+
+LAYOUT_A = {"EMATN": 4, "MENGE": 6, "EEIND": 9, "NAME1": 11, "LGOBE": 12, "CHARG": 13, "RESLO_BEZ": 33}      # el del script grabado
+LAYOUT_B = {"LGOBE": 2, "MENGE": 3, "EMATN": 8, "RESLO_BEZ": 5, "CHARG": 6, "EEIND": 7, "NAME1": 10}        # otro analista
+
+
+@pytest.mark.parametrize("layout", [LAYOUT_A, LAYOUT_B])
+def test_me21n_escribe_cada_dato_en_su_columna_sea_cual_sea_el_layout(layout):
+    ses = SesionME21N(layout, visibles=3)
+    r = ff.crear_pedido_traslado(_pedido(7), ses=ses)
+    assert r.ok and r.pedido_sap == "6000288360", r.mensaje
+    assert sorted(ses.filas) == list(range(7))                              # 7 líneas, en 3 pantallas, sin pisarse
+    for i in range(7):
+        assert ses.filas[i] == {"EMATN": f"90000{i:04d}", "MENGE": str(i + 1), "CHARG": "LOTE1", "EEIND": "23.12.2026",
+                                "RESLO_BEZ": "EC01", "NAME1": "CE02", "LGOBE": "MKPA"}
+    assert 11 in ses.teclas and ses.comandos[0] == "/nME21N"
+    assert ses.cabecera["cmbMEPO_TOPLINE-BSART"].Key == "ZUB" and ses.cabecera["ctxtMEPO_TOPLINE-SUPERFIELD"].Text == "CE02"
+    assert ses.cabecera["ctxtMEPO1222-BUKRS"].Text == "TC04" and ses.cabecera["ctxtMEPO1222-EKGRP"].Text == "TAE"
+
+
+def test_me21n_en_ensayo_llena_y_sale_sin_grabar():
+    ses = SesionME21N(LAYOUT_A)
+    r = ff.crear_pedido_traslado(_pedido(2), ensayo=True, ses=ses)
+    assert r.ok and not r.pedido_sap and "sin grabar" in r.mensaje and 11 not in ses.teclas
+    assert ses.filas[1]["EMATN"] == "900000001"
+
+
+def test_me21n_avisa_si_el_layout_no_trae_la_cantidad():
+    ses = SesionME21N({k: v for k, v in LAYOUT_A.items() if k != "MENGE"})
+    r = ff.crear_pedido_traslado(_pedido(2), ses=ses)
+    assert not r.ok and "MENGE" in r.mensaje and not ses.filas and 11 not in ses.teclas
+    # una columna opcional que falta no frena: se anota y sigue
+    ses = SesionME21N({k: v for k, v in LAYOUT_A.items() if k != "LGOBE"})
+    r = ff.crear_pedido_traslado(_pedido(2), ses=ses)
+    assert r.ok and any("LGOBE" in i for i in r.incidencias)
+
+
+def test_me21n_no_inventa_el_numero_si_sap_no_lo_devuelve():
+    ses = SesionME21N(LAYOUT_A, pedido="sin número")
+    r = ff.crear_pedido_traslado(_pedido(1), ses=ses)
+    assert not r.ok and not r.pedido_sap and "no devolvió el número" in r.mensaje
+
+
+# ---------------------------------------------------------------- VL02N y VL10B simulados
+class SesionVL02N:
+    def __init__(self, filas, columnas=(0, 1), visibles=4):
+        self.col_f, self.col_p = columnas
+        self.visibles = visibles
+        self.funcion = {i: Campo(v) for i, v in enumerate(filas)}
+        for campo in self.funcion.values():
+            campo.Key = campo.Text
+        self.codigo = {i: Campo("") for i in range(visibles)}
+        for i in range(len(filas), visibles):
+            self.funcion[i] = Campo("")
+            self.funcion[i].Key = ""
+        self.entrega = Campo()
+        self.okcd = Campo()
+        self.teclas = []
+        self.barra = Barra()
+        self.Busy = False
+
+    def findById(self, ident):
+        if ident == "wnd[0]/tbar[0]/okcd":
+            return self.okcd
+        if ident == "wnd[0]":
+            return self
+        if ident == sap.BARRA_ESTADO:
+            return self.barra
+        if ident == "wnd[0]/usr/ctxtLIKP-VBELN":
+            return self.entrega
+        if ident == ff.VL02N_PESTANA or ident == "wnd[0]/tbar[1]/btn[8]":
+            return Campo()
+        if ident == ff.VL02N_TABLA:
+            return Tabla(self.visibles, Scroll(0, self.visibles))
+        if ident.startswith(ff.VL02N_TABLA + "/"):
+            pref_campo, _, coord = ident[len(ff.VL02N_TABLA) + 1:].partition("[")
+            col, _, fila = coord.rstrip("]").partition(",")
+            col, fila = int(col), int(fila)
+            if pref_campo == "cmb" + ff.CAMPO_FUNCION and col == self.col_f and fila in self.funcion:
+                return self.funcion[fila]
+            if pref_campo == "ctxt" + ff.CAMPO_INTERLOCUTOR and col == self.col_p and fila in self.codigo:
+                return self.codigo[fila]
+        raise KeyError(ident)
+
+    def sendVKey(self, k):
+        self.teclas.append(k)
+
+
+def test_vl02n_cambia_el_interlocutor_existente_o_usa_la_fila_libre():
+    ses = SesionVL02N(["WE", "AG"], columnas=(2, 5))            # las columnas no están donde las grabó el script
+    r = ff.asignar_interlocutor("8705817265", "AG", "PTC02", ses=ses)
+    assert r.ok and ses.entrega.Text == "8705817265" and ses.codigo[1].Text == "PTC02" and ses.codigo[0].Text == "" and 11 in ses.teclas
+    ses = SesionVL02N(["WE"])                                   # la función no está: va a la primera fila libre
+    r = ff.asignar_interlocutor("8705817265", "SP", "338984", ses=ses)
+    assert r.ok and ses.funcion[1].Key == "SP" and ses.codigo[1].Text == "338984"
+    ses = SesionVL02N(["WE", "AG"])
+    r = ff.asignar_interlocutor("8705817265", "AG", "PTC02", ensayo=True, ses=ses)
+    assert r.ok and 11 not in ses.teclas and ses.codigo[1].Text == "PTC02"
+    assert not ff.asignar_interlocutor("", "AG", "PTC02", ses=SesionVL02N(["WE"])).ok
+
+
+class Grilla:
+    def __init__(self, ses):
+        self.ses, self.SelectedRows = ses, ""
+        self.RowCount = 1
+
+    def GetCellValue(self, fila, campo):
+        return "8705817265" if (campo == "VBELN" and self.ses.creada) else ""
+
+
+class SesionVL10B:
+    def __init__(self, con_lista=True):
+        self.con_lista, self.creada = con_lista, False
+        self.okcd, self.teclas, self.barra, self.Busy = Campo(), [], Barra(), False
+        self.pedido = Campo()
+        self.grilla = Grilla(self)
+        self.apretados = []
+
+    def findById(self, ident):
+        if ident == "wnd[0]/tbar[0]/okcd":
+            return self.okcd
+        if ident == "wnd[0]":
+            return self
+        if ident == sap.BARRA_ESTADO:
+            return self.barra
+        if ident == ff.VL10B_FILA_PEDIDO.format(0):
+            return self.pedido
+        if ident == ff.VL10B_GRILLA:
+            if not self.con_lista:
+                raise KeyError(ident)
+            return self.grilla
+        if ident in (ff.VL10B_PESTANA, ff.VL10B_MULTI_PEDIDOS, "wnd[0]/usr/ctxtST_LEDAT-LOW", "wnd[0]/usr/ctxtST_LEDAT-HIGH",
+                     "wnd[1]/tbar[0]/btn[16]", "wnd[1]/tbar[0]/btn[8]", "wnd[0]/tbar[1]/btn[8]", "wnd[0]/tbar[1]/btn[19]"):
+            return _Boton(self, ident)
+        raise KeyError(ident)
+
+    def sendVKey(self, k):
+        self.teclas.append(k)
+
+
+class _Boton(Campo):
+    def __init__(self, ses, ident):
+        super().__init__("")
+        self._ses, self._ident = ses, ident
+
+    def press(self):
+        self._ses.apretados.append(self._ident)
+        if self._ident == "wnd[0]/tbar[1]/btn[19]":
+            self._ses.creada = True
+
+
+def test_vl10b_crea_la_entrega_y_lee_su_numero_de_la_lista():
+    ses = SesionVL10B()
+    r = ff.crear_entrega_de_pedido("6000288360", ses=ses)
+    assert r.ok and r.entrega == "8705817265" and ses.pedido.Text == "6000288360"
+    assert "wnd[0]/tbar[1]/btn[19]" in ses.apretados
+    ses = SesionVL10B()
+    r = ff.crear_entrega_de_pedido("6000288360", ensayo=True, ses=ses)
+    assert r.ok and not r.entrega and "wnd[0]/tbar[1]/btn[19]" not in ses.apretados
+    r = ff.crear_entrega_de_pedido("6000288360", ses=SesionVL10B(con_lista=False))
+    assert not r.ok and "no mostró la lista" in r.mensaje
+
+
+# ---------------------------------------------------------------- el proceso completo
+def test_procesar_corre_las_etapas_en_orden_y_se_detiene_al_primer_error(monkeypatch):
+    visto = []
+    R = ff.ResultadoFF
+
+    def pedido(p, ensayo=False, ses=None):
+        visto.append("pedido")
+        return R(ok=True, pedido_sap="" if ensayo else "6000288360", etapa="pedido", mensaje="pedido ok")
+
+    def entrega(po, ensayo=False, ses=None):
+        visto.append(("entrega", po))
+        return R(ok=True, entrega="8705817265", etapa="entrega", mensaje="entrega ok")
+
+    def interlocutor(e, f, cod, ensayo=False, ses=None):
+        visto.append(("interlocutor", e, f, cod))
+        return R(ok=True, etapa="interlocutor", mensaje="interlocutor ok")
+
+    def grupo(entregas, referencia="", ensayo=False, ses=None, cliente="", camion="1"):
+        visto.append(("grupo", list(entregas), referencia))
+        from app.integrations import sap_crear
+        return sap_crear.Resultado(ok=True, grupo="1426201", mensaje="grupo ok")
+
+    monkeypatch.setattr(ff, "crear_pedido_traslado", pedido)
+    monkeypatch.setattr(ff, "crear_entrega_de_pedido", entrega)
+    monkeypatch.setattr(ff, "asignar_interlocutor", interlocutor)
+    monkeypatch.setattr(ff, "crear_grupo", grupo)
+    p = _pedido(1)
+    r = ff.procesar(p, ensayo=False, ses=object())
+    assert r.ok and (r.pedido_sap, r.entrega, r.grupo) == ("6000288360", "8705817265", "1426201")
+    assert visto == ["pedido", ("entrega", "6000288360"), ("interlocutor", "8705817265", "AG", "PTC02"),
+                     ("grupo", ["8705817265"], "PFULL 23.12 14:30")]
+    # el ensayo del pedido no sigue: sin grabar no hay números reales
+    visto.clear()
+    r = ff.procesar(p, ensayo=True, ses=object())
+    assert r.ok and visto == ["pedido"] and "desde" in r.mensaje
+    # retomar con lo que ya existe: no se crea otro pedido
+    visto.clear()
+    r = ff.procesar(p, ensayo=False, desde="interlocutor", entrega="8705817265", ses=object())
+    assert r.ok and visto[0][0] == "interlocutor" and r.grupo == "1426201"
+    # un error detiene todo y deja los números ya creados
+    monkeypatch.setattr(ff, "crear_entrega_de_pedido", lambda po, ensayo=False, ses=None: R(ok=False, etapa="entrega", mensaje="sin stock"))
+    visto.clear()
+    r = ff.procesar(p, ensayo=False, ses=object())
+    assert not r.ok and r.pedido_sap == "6000288360" and r.etapa == "entrega" and "sin stock" in r.mensaje and visto == ["pedido"]
+    with pytest.raises(ValueError):
+        ff.procesar(p, desde="otra", ses=object())
+
+
+# ---------------------------------------------------------------- API
+def test_api_plantilla_y_lectura(c):  # noqa: F811
+    r = c.get("/api/fulfillment/plantilla")
+    assert r.status_code == 200 and r.content[:2] == b"PK"
+    r = c.post("/api/fulfillment/leer", files={"file": ("p.xlsx", r.content)})
+    d = r.json()
+    assert r.status_code == 200 and not d["errores"] and len(d["pedido"]["lineas"]) == 2
+    assert d["lectura"]["columnas"]["qty"] == "Cantidad"
+
+
+def test_api_crea_en_sap_con_ensayo_por_defecto_y_avisa_lo_ya_creado(c, monkeypatch):  # noqa: F811
+    vistos = {}
+
+    def falso(p, ensayo=True, desde="pedido", pedido_sap="", entrega="", ses=None, avance=None):
+        vistos.update(ensayo=ensayo, desde=desde, lineas=len(p.lineas), pedido_sap=pedido_sap, entrega=entrega)
+        if desde == "entrega":
+            return sap_fulfillment.ResultadoFF(ok=False, pedido_sap=pedido_sap, etapa="entrega", mensaje="sin stock")
+        return sap_fulfillment.ResultadoFF(ok=True, ensayo=ensayo, etapa="pedido", pedido_sap="" if ensayo else "6000288360", mensaje="ok")
+
+    monkeypatch.setattr(sap_fulfillment, "procesar", falso)
+    pedido = _pedido(2).a_dict()
+    t = _esperar_job(c, c.post("/api/sap/fulfillment", json={"pedido": pedido}).json()["id"])
+    assert t["estado"] == "ok" and vistos["ensayo"] is True and vistos["lineas"] == 2        # sin pedir nada, es ensayo
+    t = _esperar_job(c, c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": False}).json()["id"])
+    assert t["estado"] == "ok" and t["datos"]["pedido_sap"] == "6000288360"
+    t = _esperar_job(c, c.post("/api/sap/fulfillment", json={"pedido": pedido, "ensayo": False, "desde": "entrega",
+                                                             "pedido_sap": "6000288360"}).json()["id"])
+    assert t["estado"] == "error" and "sin stock" in t["error"] and "Ya existe en SAP: pedido 6000288360" in t["error"]
+    # validaciones antes de tocar SAP
+    assert c.post("/api/sap/fulfillment", json={"pedido": {"lineas": []}}).status_code == 422
+    assert c.post("/api/sap/fulfillment", json={"pedido": pedido, "desde": "entrega"}).status_code == 422
+    assert c.post("/api/sap/fulfillment", json={"pedido": pedido, "desde": "grupo"}).status_code == 422
+    assert c.post("/api/sap/fulfillment", json={"pedido": pedido, "desde": "nada"}).status_code == 422
+
+
+def test_me21n_no_graba_si_las_lineas_no_quedaron_escritas(monkeypatch):
+    """Con columnas «fijas» que no corresponden al layout, nada se escribe: se detiene en vez de grabar un pedido vacío."""
+    monkeypatch.setattr(ff, "_columnas_de", lambda ses, t, campos, pref: {d: (LAYOUT_A[c], "txt" if c == "MENGE" else "ctxt") for d, c in campos.items()})
+    ses = SesionME21N(LAYOUT_B)
+    r = ff.crear_pedido_traslado(_pedido(2), ses=ses)
+    assert not r.ok and "Se detuvo sin grabar" in r.mensaje and 11 not in ses.teclas

@@ -1521,3 +1521,9 @@ tr.etq-dif td{background:var(--warn-soft)}
 /* VeV por equipos */
 .vev-z-t{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;min-width:0}
 .vev-asig-z{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+
+/* Pedidos Fulfillment */
+.ff .panel{margin-bottom:14px}
+.ff-datos{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px 18px;margin:0}
+.ff-datos dt{font-size:var(--t-xs);color:var(--muted);margin:0 0 1px}
+.ff-datos dd{margin:0;font-weight:600;overflow-wrap:anywhere}

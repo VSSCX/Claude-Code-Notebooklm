@@ -572,6 +572,7 @@ function render(){
   pintar(app, barraJob() + (UI.view === 'bandeja' ? vistaBandeja()
     : UI.view === 'cubicador' ? vistaCubicador()
     : UI.view === 'vev' ? vistaVev()
+    : UI.view === 'fulfillment' ? vistaFulfillment()
     : UI.view === 'etiquetas' ? vistaEtiquetas()
     : UI.view === 'proyeccion' ? vistaProyeccion()
     : UI.view === 'importar' ? vistaImportar()
