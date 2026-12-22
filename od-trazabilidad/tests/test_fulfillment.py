@@ -130,6 +130,24 @@ class CampoTabla(Campo):
             self._ses.filas.setdefault(self._fila + self._ses.scroll.Position, {})[self._campo] = v
 
 
+class ScrollLimitado(Scroll):
+    """Como SAP: la tabla solo deja bajar hasta donde hay filas (lo escrito y una libre), no hasta donde uno pida."""
+
+    def __init__(self, ses, maximo=100, page=3, holgura=1):
+        super().__init__(maximo, page)
+        self._ses, self._holgura = ses, holgura
+
+    @property
+    def Position(self):
+        return self._pos
+
+    @Position.setter
+    def Position(self, v):
+        escritas = len([f for f in self._ses.filas.values() if f.get("EMATN")])
+        self._pos = max(0, min(v, escritas + self._holgura - self.PageSize))
+        self.historia.append(self._pos)
+
+
 class SesionME21N:
     """ME21N: la tabla de posiciones con las columnas en el orden que se le pida, pocas filas visibles y scroll."""
 
@@ -590,3 +608,27 @@ def test_la_migracion_del_historial_crea_la_tabla_sin_tocar_lo_demas(tmp_path):
     cols = {r[1] for r in con.execute("pragma table_info(pedidos_fulfillment)")}
     assert {"pedido_sap", "entrega", "grupo", "estado", "datos", "usuario"} <= cols
     con.close()
+
+
+def _muchas_lineas(n):
+    return fulfillment.PedidoFF(centro_suministrador="CE02", lineas=[
+        fulfillment.LineaFF(sku=f"90000{i:04d}", qty=i + 1, lote="LOTE1", fecha="23.12.2026", almacen_origen="EC01", centro="CE02",
+                            almacen_destino="MKPA") for i in range(n)])
+
+
+def test_me21n_sigue_escribiendo_aunque_sap_solo_deje_bajar_la_tabla_hasta_donde_hay_filas():
+    """Scrollear es un viaje a SAP y SAP no deja pasar de la última fila: se baja lo que deja y se sigue en la primera fila libre."""
+    for visibles, n in ((3, 10), (12, 30), (5, 5), (4, 9)):
+        ses = SesionME21N(LAYOUT_A, visibles=visibles)
+        ses.scroll = ScrollLimitado(ses, page=visibles)
+        r = ff.crear_pedido_traslado(_muchas_lineas(n), ses=ses)
+        assert r.ok and r.pedido_sap, (visibles, n, r.mensaje)
+        assert sorted(ses.filas) == list(range(n)) and all(ses.filas[i]["EMATN"] == f"90000{i:04d}" and ses.filas[i]["MENGE"] == str(i + 1)
+                                                         for i in range(n)), (visibles, n)
+
+
+def test_me21n_se_detiene_sin_grabar_si_la_tabla_no_baja_nada():
+    ses = SesionME21N(LAYOUT_A, visibles=3)
+    ses.scroll = ScrollLimitado(ses, page=3, holgura=-1000)          # una tabla que no deja avanzar
+    r = ff.crear_pedido_traslado(_muchas_lineas(7), ses=ses)
+    assert not r.ok and "no dejó avanzar" in r.mensaje and 11 not in ses.teclas

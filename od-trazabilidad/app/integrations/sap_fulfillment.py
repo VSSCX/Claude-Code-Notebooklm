@@ -175,6 +175,10 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
     _texto_cmd(ses, "/nME21N")
     _aceptar_popups(ses)
     res.paso("ME21N abierto")
+    try:
+        ses.findById("wnd[0]").maximize()                         # ventana grande: la tabla muestra más filas y se scrollea menos
+    except Exception:  # noqa: BLE001
+        pass
     ses.findById("wnd[0]").sendVKey(26)                      # como en el script grabado (abre la cabecera)
     _esperar(ses, 5)
 
@@ -213,25 +217,29 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
     escritas = 0
     pos = 0
     while escritas < len(p.lineas):
-        lote = p.lineas[escritas:escritas + visibles]
         tabla = _por_id(ses, ME_TABLA)
         if tabla is None:
             res.mensaje = "ME21N perdió la tabla de posiciones a mitad del ingreso."
             return _cerrar(res)
         if escritas:
-            pos = _mover(ses, tabla, escritas, pos)           # la fila 0 de la pantalla pasa a ser la siguiente por escribir
-            if pos != escritas:
-                res.mensaje = (f"SAP no dejó avanzar la tabla de posiciones (se esperaba la fila {escritas + 1}, quedó en la "
-                               f"{pos + 1}). Se detuvo para no pisar líneas.")
-                return _cerrar(res)
-        for fila, ln in enumerate(lote):
+            # Scrollear en ME21N es un viaje a SAP (como un Enter: trae lo que falta de las filas). Y SAP solo deja bajar hasta donde hay
+            # filas, así que se baja lo más que deja y se sigue en la primera fila libre de lo que quedó en pantalla.
+            pos = _mover(ses, tabla, escritas, pos)
+        primera = escritas - pos                                     # fila de la pantalla donde va la siguiente línea
+        if not 0 <= primera < visibles:
+            res.mensaje = (f"SAP no dejó avanzar la tabla de posiciones (siguiente línea: {escritas + 1}; la tabla quedó en la fila "
+                           f"{pos + 1}). Se detuvo sin grabar nada.")
+            return _cerrar(res)
+        lote = p.lineas[escritas:escritas + (visibles - primera)]
+        for k, ln in enumerate(lote):
+            fila = primera + k
             for dato, (col, pref) in cols.items():
                 valor = _valor_linea(ln, dato)
                 if not valor:
                     continue
                 if not _poner(ses, f"{ME_TABLA}/{pref}MEPO1211-{CAMPOS_ME[dato]}[{col},{fila}]", valor, foco=False) \
                         and dato in OBLIGATORIOS_ME:
-                    res.mensaje = (f"No se pudo escribir {CAMPOS_ME[dato]} de la línea {escritas + fila + 1} (SKU {ln.sku}). "
+                    res.mensaje = (f"No se pudo escribir {CAMPOS_ME[dato]} de la línea {escritas + k + 1} (SKU {ln.sku}). "
                                    f"Se detuvo sin grabar nada.")
                     return _cerrar(res)
         ses.findById("wnd[0]").sendVKey(0)
@@ -242,11 +250,11 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
             return _cerrar(res)
         # Antes de seguir (y mucho antes de grabar) se lee lo que quedó: un pedido grabado con líneas en blanco no se puede deshacer.
         col_sku, pref_sku = cols["sku"]
-        for fila, ln in enumerate(lote):
-            o = _por_id(ses, f"{ME_TABLA}/{pref_sku}MEPO1211-{CAMPOS_ME['sku']}[{col_sku},{fila}]")
+        for k, ln in enumerate(lote):
+            o = _por_id(ses, f"{ME_TABLA}/{pref_sku}MEPO1211-{CAMPOS_ME['sku']}[{col_sku},{primera + k}]")
             quedo = str(getattr(o, "Text", "") or "").strip() if o is not None else ""
             if quedo.lstrip("0") != str(ln.sku).strip().lstrip("0"):
-                res.mensaje = (f"La línea {escritas + fila + 1} no quedó escrita en ME21N (se esperaba el SKU {ln.sku} y la celda dice "
+                res.mensaje = (f"La línea {escritas + k + 1} no quedó escrita en ME21N (se esperaba el SKU {ln.sku} y la celda dice "
                                f"«{quedo}»). Se detuvo sin grabar nada.")
                 return _cerrar(res)
         escritas += len(lote)
