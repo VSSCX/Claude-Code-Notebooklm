@@ -197,7 +197,7 @@ def sap_fulfillment(body: dict, s: Session = Depends(get_session)):
             raise RuntimeError(f"{r.mensaje}{extra}")
         return datos
 
-    etiqueta = f"{'Ensayo de ' if ensayo else ''}Pedido Fulfillment ({len(p.lineas)} líneas)"
+    etiqueta = f"{'Ensayo de ' if ensayo else ''}Pedido DTC ({len(p.lineas)} líneas)"
     try:
         job = acciones.lanzar_python("fulfillment", etiqueta, [pedido_sap or entrega or p.descripcion or "pedido"], correr)
     except RuntimeError as e:

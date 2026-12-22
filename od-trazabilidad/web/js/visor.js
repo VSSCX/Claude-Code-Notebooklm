@@ -87,7 +87,7 @@ const Visor = {
       if (cb.conjunto) return 'es un cubicaje conjunto';
       return cb.recalculando ? 'se está recalculando' : '';
     }
-    if (k.startsWith('ff:')) return 'el cubicaje de Fulfillment no se ajusta a mano';
+    if (k.startsWith('ff:')) return 'el cubicaje del pedido DTC no se ajusta a mano';
     return 'la entrega ya está creada';
   },
   editable(f){ return !this.motivoNoEditable(f); },

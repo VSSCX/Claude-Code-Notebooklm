@@ -1,4 +1,4 @@
-/* Pedidos Fulfillment (PARIS MKP): cada planilla que se sube es un pedido, con su fecha, su referencia y su cubicaje.
+/* Pedido DTC / Fulfillment (PARIS MKP): cada planilla que se sube es un pedido, con su fecha, su referencia y su cubicaje.
    La planilla trae solo SKU y cantidad (se leen por el nombre de la columna); lote, almacenes, centro e interlocutor son fijos de PARIS MKP.
    Cada pedido se cubica al subirlo y, en SAP, crea el pedido de traslado (ME21N), su entrega (VL10B), el interlocutor (VL02N) y el grupo (VL06).
    Siempre se parte con un ENSAYO: recorre las pantallas de SAP y sale sin grabar.
@@ -137,7 +137,7 @@ function vistaFulfillment(){
   const f = UI.ff;
   if (!f.hist.cargado && !f.hist.cargando) setTimeout(ffHistorial, 0);
   return `<div class="vev ff" data-k="fulfillment">
-    <div class="vev-cab"><div><h1>Pedidos Fulfillment</h1>
+    <div class="vev-cab"><div><h1>Pedido DTC</h1>
       <p class="small muted">Sube una planilla por pedido (SKU y cantidad). Cada pedido lleva su fecha, su referencia y su cubicaje; en SAP crea el pedido de traslado, su entrega, el interlocutor y el grupo de transporte.</p></div></div>
     <section class="panel"><div class="panel-b stack">
       <div class="row">
@@ -207,10 +207,10 @@ async function ffEjecutar(p, ensayo){
       if (p.resultado.entrega) p.entrega = p.resultado.entrega;
       p.terminado = p.resultado.etapa === 'grupo';
     }
-    Avisos.agregar('ok', ensayo ? 'Ensayo de pedido Fulfillment terminado' : 'Pedido Fulfillment creado en SAP', p.resultado.mensaje || '');
+    Avisos.agregar('ok', ensayo ? 'Ensayo de pedido DTC terminado' : 'Pedido DTC creado en SAP', p.resultado.mensaje || '');
   } else if (UI.job){
     p.error = UI.job.error || 'SAP no terminó el proceso.';
-    Avisos.agregar('error', 'Pedido Fulfillment: se detuvo', p.error);
+    Avisos.agregar('error', 'Pedido DTC: se detuvo', p.error);
     if (!ensayo && p.historialId){                           // lo que alcanzó a crear quedó guardado: la tarjeta sigue desde ahí
       try {
         const d = await api('GET', '/fulfillment/historial/' + p.historialId);

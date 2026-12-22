@@ -333,7 +333,7 @@ def plantilla_excel() -> bytes:
     ayuda = wb.create_sheet("Cómo se usa")
     fijos = PERFIL_PARIS_MKP
     for linea in [
-        "Pedidos Fulfillment (PARIS MKP)",
+        "Pedido DTC (PARIS MKP)",
         "",
         "1. Una fila por producto en la hoja «Productos»: SKU y Cantidad. Las columnas se buscan por su nombre: se pueden mover o agregar otras.",
         (f"2. Ya vienen fijos: lote {fijos['lote']}, almacén de procedencia {fijos['almacen_origen']}, almacén de destino "
