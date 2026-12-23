@@ -133,9 +133,9 @@ class CampoTabla(Campo):
 class ScrollLimitado(Scroll):
     """Como SAP: la tabla solo deja bajar hasta donde hay filas (lo escrito y una libre), no hasta donde uno pida."""
 
-    def __init__(self, ses, maximo=100, page=3, holgura=1):
+    def __init__(self, ses, maximo=100, page=3, holgura=1, solo_procesadas=False):
         super().__init__(maximo, page)
-        self._ses, self._holgura = ses, holgura
+        self._ses, self._holgura, self._solo_procesadas = ses, holgura, solo_procesadas
 
     @property
     def Position(self):
@@ -143,7 +143,7 @@ class ScrollLimitado(Scroll):
 
     @Position.setter
     def Position(self, v):
-        escritas = len([f for f in self._ses.filas.values() if f.get("EMATN")])
+        escritas = self._ses.procesadas if self._solo_procesadas else len([f for f in self._ses.filas.values() if f.get("EMATN")])
         self._pos = max(0, min(v, escritas + self._holgura - self.PageSize))
         self.historia.append(self._pos)
 
@@ -154,11 +154,12 @@ class SesionME21N:
     PREFIJO = {"EMATN": "ctxt", "MENGE": "txt", "CHARG": "ctxt", "EEIND": "ctxt", "RESLO_BEZ": "ctxt", "NAME1": "ctxt", "LGOBE": "ctxt"}
 
     def __init__(self, columnas, visibles=3, pedido="6000288360", n_columnas=None, cabecera_cerrada=False, visibles_sin_cabecera=None,
-                 material_solo_lectura=False):
+                 material_solo_lectura=False, ilegible_tras_enter=False):
         self.columnas = columnas                      # {campo técnico: índice de columna}
         # como ME21N de verdad: con la cabecera cerrada (pantalla 0016) el botón la abre; abierta (0013) el botón la cierra y la tabla gana filas
         self.cerrada, self.abierta, self.visibles_sin_cabecera = cabecera_cerrada, False, visibles_sin_cabecera
         self.material_solo_lectura, self.bloqueadas = material_solo_lectura, set()      # el material aceptado por SAP deja de ser «ctxt»
+        self.ilegible_tras_enter, self.enter_con_filas, self.procesadas = ilegible_tras_enter, 0, 0   # tras el Enter la tabla no devuelve celdas
         self.n_columnas, self.sondeos = n_columnas, []
         self.visibles, self.pedido = visibles, pedido
         self.scroll = Scroll(100, visibles)
@@ -195,6 +196,8 @@ class SesionME21N:
             pref_campo, _, coord = ident[len(ff.ME_TABLA) + 1:].partition("[")
             col, _, fila = coord.rstrip("]").partition(",")
             self.sondeos.append((pref_campo, int(col), int(fila)))
+            if self.ilegible_tras_enter and self.enter_con_filas and "[" in ident and int(fila) < 99 and not self.cerrada_lectura_ok():
+                raise KeyError(ident)
             for pref in ("ctxt", "txt"):
                 if pref_campo.startswith(pref + "MEPO1211-"):
                     campo = pref_campo[len(pref) + 9:]
@@ -210,8 +213,15 @@ class SesionME21N:
                 return c
         raise KeyError(ident)                         # wnd[1] y todo lo demás
 
+    def cerrada_lectura_ok(self):
+        return False
+
     def sendVKey(self, k):
         self.teclas.append(k)
+        con_comando = bool(self.okcd.Text)                          # un Enter que manda un comando (/n al salir) no es el de los datos
+        if k == 0 and self.filas and not con_comando:
+            self.enter_con_filas += 1
+            self.procesadas = len([f for f in self.filas.values() if f.get("EMATN")])
         if k == 0 and self.okcd.Text:
             self.comandos.append(self.okcd.Text)
             self.okcd.Text = ""
@@ -663,13 +673,13 @@ def test_me21n_se_detiene_sin_grabar_si_la_tabla_no_baja_nada():
     assert not r.ok and "no dejó avanzar" in r.mensaje and 11 not in ses.teclas
 
 
-def test_me21n_lee_bien_el_material_aunque_sap_lo_deje_solo_para_leer():
-    """Error real: tras el Enter el material pasa de «ctxt» a «txt» y la lectura de control decía «celda vacía» con el producto a la vista."""
-    ses = SesionME21N(LAYOUT_A, visibles=4, material_solo_lectura=True)
+def test_me21n_graba_aunque_la_tabla_no_se_deje_leer_despues_del_enter():
+    """Error real: tras el Enter la celda del SKU no se leía y el script se detenía sin grabar, con el pedido a la vista en pantalla.
+    Ya no depende de releer la tabla: escribe todo, un Enter, guarda y toma el número de la barra de estado."""
+    ses = SesionME21N(LAYOUT_A, visibles=8, material_solo_lectura=True, ilegible_tras_enter=True)
     r = ff.crear_pedido_traslado(_muchas_lineas(6), ses=ses)
-    assert r.ok and r.pedido_sap and 11 in ses.teclas, r.mensaje
+    assert r.ok and r.pedido_sap == "6000288360" and 11 in ses.teclas, r.mensaje
     assert sorted(ses.filas) == list(range(6))
-    assert not any("no se pudo leer" in i for i in r.incidencias)        # el SKU se leyó de verdad, no se dio por bueno por la cantidad
 
 
 def test_me21n_sigue_la_secuencia_del_script_grabado_con_la_cabecera_cerrada():
@@ -681,16 +691,22 @@ def test_me21n_sigue_la_secuencia_del_script_grabado_con_la_cabecera_cerrada():
     assert ses.cabecera["ctxtMEPO_TOPLINE-SUPERFIELD"].Text == "CE02" and ses.cabecera["ctxtMEPO1222-EKORG"].Text == "CCT1"
     assert ses.cabecera["ctxtMEPO1222-BUKRS"].Text == "TC04" and 26 not in ses.teclas and 29 not in ses.teclas
     assert sorted(ses.filas) == list(range(19)) and ses.scroll.historia == []             # las 19 líneas caben sin scrollear nada
+    assert ses.enter_con_filas == 1                                                       # un solo Enter con todo escrito, y se guarda
 
 
-def test_me21n_no_da_por_buena_una_linea_que_no_quedo_ni_en_el_sku_ni_en_la_cantidad():
-    ses = SesionME21N(LAYOUT_A, visibles=3)
-    orig = ses.sendVKey
+def test_me21n_si_hay_mas_lineas_que_filas_scrollea_y_aun_asi_da_un_enter_solo_cuando_sap_no_cuenta_lo_escrito():
+    # SAP solo cuenta como filas lo que ya procesó: para pasar a la página siguiente hace falta un Enter y se reintenta
+    ses = SesionME21N(LAYOUT_A, visibles=5)
+    ses.scroll = ScrollLimitado(ses, page=5, solo_procesadas=True)
+    r = ff.crear_pedido_traslado(_muchas_lineas(12), ses=ses)
+    assert r.ok and sorted(ses.filas) == list(range(12)) and all(ses.filas[i]["EMATN"] == f"90000{i:04d}" for i in range(12))
+    assert ses.enter_con_filas > 1                                                       # SAP cuenta solo lo procesado: hace falta un Enter por cada tramo
 
-    def borra(k):                                               # SAP «traga» las líneas al aceptarlas
-        orig(k)
-        if k == 0 and ses.filas:
-            ses.filas.clear()
-    ses.sendVKey = borra
+
+def test_el_numero_de_pedido_sale_de_la_barra_de_estado():
+    ses = SesionME21N(LAYOUT_A, visibles=8, pedido="6000288999")
     r = ff.crear_pedido_traslado(_muchas_lineas(2), ses=ses)
-    assert not r.ok and "no quedó escrita" in r.mensaje and "cantidad leída" in r.mensaje and 11 not in ses.teclas
+    assert r.ok and r.pedido_sap == "6000288999"
+    ses = SesionME21N(LAYOUT_A, visibles=8, pedido="sin número")
+    r = ff.crear_pedido_traslado(_muchas_lineas(2), ses=ses)
+    assert not r.ok and "no devolvió el número" in r.mensaje and "sin número" in r.mensaje

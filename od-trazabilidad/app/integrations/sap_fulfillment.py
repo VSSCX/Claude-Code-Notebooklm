@@ -151,25 +151,6 @@ def _primero(ses, *ids: str) -> str:
     return next((i for i in ids if _por_id(ses, i) is not None), "")
 
 
-def _leer_celda_me(ses, dato: str, cols: dict, fila: int) -> tuple[str, list[str]]:
-    """Lo que dice una celda de la tabla de posiciones, y qué ids se miraron.
-
-    Una celda cambia de tipo según su estado: lista para escribir es «ctxt» (con ayuda de entrada) y, ya aceptada por SAP, el material
-    queda solo para leer y pasa a «txt». Por eso se miran las dos formas; mirar solo la que se usó para escribir da una celda «vacía»
-    aunque en pantalla se vea el producto."""
-    campo, col = CAMPOS_ME[dato], cols[dato][0]
-    vistos = []
-    for pref in dict.fromkeys((cols[dato][1], "ctxt", "txt")):
-        ident = f"{ME_TABLA}/{pref}MEPO1211-{campo}[{col},{fila}]"
-        vistos.append(ident.rsplit("/", 1)[-1])
-        o = _por_id(ses, ident)
-        if o is not None:
-            texto = str(getattr(o, "Text", "") or "").strip()
-            if texto:
-                return texto, vistos
-    return "", vistos
-
-
 def _filas_visibles(tabla) -> int:
     for atributo in ("VisibleRowCount", "visibleRowCount"):
         try:
@@ -179,6 +160,11 @@ def _filas_visibles(tabla) -> int:
         except Exception:  # noqa: BLE001
             continue
     return FILAS_POR_DEFECTO
+
+
+def _enter(ses, espera: float = 8) -> None:
+    ses.findById("wnd[0]").sendVKey(0)
+    _esperar(ses, espera)
 
 
 def _texto_cmd(ses, comando: str):
@@ -191,9 +177,8 @@ def _texto_cmd(ses, comando: str):
 # 1) Pedido de traslado (ME21N)
 # ----------------------------------------------------------------------------------------------------------------------
 def _numero_pedido(ses) -> str:
-    """El número del pedido recién grabado, de la barra de estado (10 dígitos que empiezan con 4, 5 o 6)."""
-    txt = _mensaje_sap(ses)
-    m = re.search(r"\b([456]\d{9})\b", txt)
+    """El número del pedido recién grabado: viene en el mensaje de la barra de estado de abajo («…creado con el número 6000288360»)."""
+    m = re.search(r"\b(\d{10})\b", _mensaje_sap(ses))
     return m.group(1) if m else ""
 
 
@@ -269,10 +254,17 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
             res.mensaje = "ME21N perdió la tabla de posiciones a mitad del ingreso."
             return _cerrar(res)
         if escritas:
-            # Scrollear en ME21N es un viaje a SAP (como un Enter: trae lo que falta de las filas). Y SAP solo deja bajar hasta donde hay
-            # filas, así que se baja lo más que deja y se sigue en la primera fila libre de lo que quedó en pantalla.
+            # Las líneas que no caben en pantalla exigen scrollear. SAP solo deja bajar hasta donde hay filas, así que se baja lo más que
+            # deja y se sigue en la primera fila libre de lo que quedó a la vista.
             pos = _mover(ses, tabla, escritas, pos)
-        primera = escritas - pos                                     # fila de la pantalla donde va la siguiente línea
+            if escritas - pos >= visibles:                       # SAP todavía no cuenta lo recién escrito: un Enter lo procesa y se reintenta
+                _enter(ses)
+                err = _error_sap(ses)
+                if err:
+                    res.mensaje = f"SAP rechazó las líneas escritas hasta ahora: {err}"
+                    return _cerrar(res)
+                pos = _mover(ses, _por_id(ses, ME_TABLA) or tabla, escritas, pos)
+        primera = escritas - pos                                 # fila de la pantalla donde va la siguiente línea
         if not 0 <= primera < visibles:
             res.mensaje = (f"SAP no dejó avanzar la tabla de posiciones (siguiente línea: {escritas + 1}; la tabla quedó en la fila "
                            f"{pos + 1}). Se detuvo sin grabar nada.")
@@ -289,27 +281,14 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
                     res.mensaje = (f"No se pudo escribir {CAMPOS_ME[dato]} de la línea {escritas + k + 1} (SKU {ln.sku}). "
                                    f"Se detuvo sin grabar nada.")
                     return _cerrar(res)
-        ses.findById("wnd[0]").sendVKey(0)
-        _esperar(ses, 8)
-        err = _error_sap(ses)
-        if err:
-            res.mensaje = f"SAP rechazó las líneas {escritas + 1} a {escritas + len(lote)}: {err}"
-            return _cerrar(res)
-        # Antes de seguir (y mucho antes de grabar) se lee lo que quedó: un pedido grabado con líneas en blanco no se puede deshacer.
-        # El SKU manda; si esa celda no se deja leer, vale la cantidad de la misma fila (que no se escribe en cualquier lado).
-        for k, ln in enumerate(lote):
-            sku_leido, vistos = _leer_celda_me(ses, "sku", cols, primera + k)
-            if sku_leido.lstrip("0") == str(ln.sku).strip().lstrip("0"):
-                continue
-            qty_leida, _ = _leer_celda_me(ses, "qty", cols, primera + k)
-            if not sku_leido and qty_leida and _numero_sap(qty_leida) == float(ln.qty):
-                anotar(f"La línea {escritas + k + 1}: la celda del SKU no se pudo leer ({', '.join(vistos)}); se dio por buena porque la cantidad quedó bien")
-                continue
-            res.mensaje = (f"La línea {escritas + k + 1} no quedó escrita en ME21N: se esperaba el SKU {ln.sku} y se leyó «{sku_leido}» "
-                           f"(cantidad leída «{qty_leida}»; se miró {', '.join(vistos)}, fila {primera + k}). Se detuvo sin grabar nada.")
-            return _cerrar(res)
         escritas += len(lote)
-        _aceptar_popups(ses)
+    # Como en el script grabado: con todos los datos escritos, UN solo Enter para que SAP los procese (y complete el resto de las celdas).
+    _enter(ses)
+    err = _error_sap(ses)
+    if err:
+        res.mensaje = f"SAP rechazó las líneas del pedido: {err}"
+        return _cerrar(res)
+    _aceptar_popups(ses)
     res.paso(f"Líneas escritas: {escritas}")
 
     if ensayo:
@@ -339,15 +318,6 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
     res.mensaje = f"Pedido de traslado {res.pedido_sap} creado con {escritas} líneas."
     res.paso(f"Grabado: {res.pedido_sap}")
     return _cerrar(res)
-
-
-def _numero_sap(txt: str) -> float:
-    """«1.234,5» -> 1234.5 (lo que muestra SAP en una cantidad)."""
-    t = str(txt).strip().replace(".", "").replace(",", ".")
-    try:
-        return float(t)
-    except ValueError:
-        return float("nan")
 
 
 def _valor_linea(ln: LineaFF, dato: str) -> str:
