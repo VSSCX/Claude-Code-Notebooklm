@@ -1533,3 +1533,11 @@ tr.etq-dif td{background:var(--warn-soft)}
 .ff-filtro{min-width:240px;max-width:100%}
 .ff-acc{white-space:nowrap}
 .ff-acc .btn+.btn{margin-left:6px}
+.ff-secs{display:flex;flex-direction:column;gap:8px}
+.ff-sec>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--paper);font-size:var(--t-sm)}
+.ff-sec>summary::-webkit-details-marker{display:none}
+.ff-sec>summary::after{content:"▾";margin-left:auto;color:var(--muted)}
+.ff-sec[open]>summary{background:var(--paper-2)}
+.ff-sec[open]>summary::after{content:"▴"}
+.ff-sec-c{padding:10px 2px 2px;display:flex;flex-direction:column;gap:8px}
+@media (hover:hover) and (pointer:fine){.ff-sec>summary:hover{background:var(--paper-2)}}

@@ -42,8 +42,33 @@ function ffResumenCub(p){
   return `<div class="row tight">
       <span class="tag ok">${Object.entries(tipos).map(([t, n]) => `<b>${n}</b> ${esc(t)}`).join(' + ')}</span>
       ${cams.map(x => `<span class="tag" title="${esc(x.tipo)}">${esc(x.tipo)} ${fmt(x.numero)}: <b class="num">${pctCub(ocup[x.numero] || 0)}</b></span>`).join('')}
-      <button type="button" class="btn quiet sm" data-ff="ver3d" aria-pressed="${UI.ff.abierto === p.id}">${UI.ff.abierto === p.id ? 'Ocultar 3D' : 'Ver en 3D'}</button></div>
+      <button type="button" class="btn quiet sm" data-ff="ver3d" aria-pressed="${UI.ff.abierto === p.id}">${UI.ff.abierto === p.id ? 'Ocultar 3D' : 'Ver en 3D'}</button>
+      <button type="button" class="btn sm" data-ff="pdf" title="Un PDF por camión, listo para operaciones">${ICON.file} Descargar PDF</button></div>
     ${sin.length ? `<p class="small" style="margin:6px 0 0"><span class="tag warn">Sin medidas</span> ${sin.map(esc).join(', ')}: no entran al cubicaje (agrégalos a la Base de Medidas).</p>` : ''}`;
+}
+
+/* Qué lleva cada camión (productos y unidades), tal como lo cubicó el motor */
+function ffCargaPorCamion(p){
+  const cams = (p.cub && p.cub.carga_por_camion) || [], ocup = {};
+  ((p.cub && p.cub.filas) || []).forEach(f => { ocup[f.camion] = Math.max(ocup[f.camion] || 0, f.ocup_acum || 0); });
+  const det = (p.cub && p.cub.detalle_lineas) || {};
+  return cams.map(c => `<div class="ff-cam" data-k="ffc-${esc(p.id)}-${esc(c.camion)}"><p class="small" style="margin:8px 0 4px"><b>${esc(c.tipo)} ${fmt(c.camion)}</b> · ocupación <b class="num">${pctCub(ocup[c.camion] || 0)}</b> · ${fmt(c.unidades)} un.${c.kilos ? ` · ${fmt(c.kilos)} kg` : ''}</p>
+    <div class="tabla-larga"><table class="tbl"><thead><tr><th>SKU</th><th>Descripción</th><th class="n">Unidades</th></tr></thead><tbody>${(c.lineas || []).map(l =>
+      `<tr><td class="code">${esc(l.sku)}</td><td>${esc(String((det[l.sku] || {}).descripcion || l.descripcion || '').replace(l.sku, '').trim())}</td><td class="n">${fmt(l.unidades)}</td></tr>`).join('')}</tbody></table></div></div>`).join('');
+}
+
+/* Dos secciones que se abren y se cierran, como botones: el cubicaje (resumen y 3D) y los productos con sus cantidades */
+function ffSecciones(p){
+  const c = p.cub, total = ffUnidades(p);
+  const resumenCub = p.cubCalc ? 'cubicando…' : p.cubError ? 'sin cubicaje' : ffCubTexto(p);
+  const desc = (c && c.detalle_lineas) || {};
+  return `<div class="ff-secs">
+    <details class="ff-sec" data-k="ffsec-cub-${esc(p.id)}" open><summary><b>Cubicaje</b><span class="small muted">${esc(resumenCub)}</span></summary>
+      <div class="ff-sec-c"><div class="ff-cub" aria-live="polite">${ffResumenCub(p)}</div>${ffVisor(p)}</div></details>
+    <details class="ff-sec" data-k="ffsec-prod-${esc(p.id)}"><summary><b>Productos y cantidades</b><span class="small muted">${fmt(p.pedido.lineas.length)} productos · ${fmt(total)} unidades</span></summary>
+      <div class="ff-sec-c"><div class="tabla-larga"><table class="tbl"><thead><tr><th>SKU</th><th>Descripción</th><th class="n">Cantidad</th><th>Lote</th><th>Almacén procedencia</th><th>Almacén destino</th></tr></thead>
+        <tbody>${p.pedido.lineas.map((l, i) => `<tr data-k="ffl-${esc(p.id)}-${i}"><td class="code">${esc(l.sku)}</td><td>${esc(String((desc[l.sku] || {}).descripcion || '').replace(l.sku, '').trim())}</td><td class="n">${fmt(l.qty)}</td><td>${esc(l.lote)}</td><td>${esc(l.almacen_origen)}</td><td>${esc(l.almacen_destino)}</td></tr>`).join('')}</tbody></table></div>
+        ${c && (c.carga_por_camion || []).length > 1 ? `<p class="small muted" style="margin:10px 0 0">Cómo quedó repartido en los camiones:</p>${ffCargaPorCamion(p)}` : ''}</div></details></div>`;
 }
 
 function ffVisor(p){
@@ -73,10 +98,7 @@ function ffTarjeta(p, n){
       </div>
       ${p.errores.length ? `<div><span class="tag err">Corrige la planilla</span><ul class="small" style="margin:6px 0 0">${p.errores.map(e => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
       ${p.avisos.length ? `<div><span class="tag warn">Ojo</span> <span class="small">${p.avisos.map(esc).join(' · ')}</span></div>` : ''}
-      <div class="ff-cub" aria-live="polite">${ffResumenCub(p)}</div>
-      ${ffVisor(p)}
-      <details><summary class="small muted">Ver productos</summary><div class="tabla-larga"><table class="tbl"><thead><tr><th>SKU</th><th class="n">Cantidad</th><th>Lote</th><th>Almacén procedencia</th><th>Almacén destino</th></tr></thead>
-        <tbody>${p.pedido.lineas.map((l, i) => `<tr data-k="ffl-${esc(p.id)}-${i}"><td class="code">${esc(l.sku)}</td><td class="n">${fmt(l.qty)}</td><td>${esc(l.lote)}</td><td>${esc(l.almacen_origen)}</td><td>${esc(l.almacen_destino)}</td></tr>`).join('')}</tbody></table></div></details>
+      ${ffSecciones(p)}
       <div class="ff-sap">${p.historialId ? `<p class="small muted" style="margin:0 0 8px">Este pedido ya tiene registro en el historial: lo que falte se completa en el mismo registro.</p>` : ''}<div class="fgrid">
         <label class="f">Crear en SAP desde<select data-ff-desde>${FF_ETAPAS.map(([k, t]) => `<option value="${k}" ${p.desde === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
         ${p.desde === 'entrega' ? `<label class="f">N° del pedido de traslado<input data-ff-po value="${esc(p.pedidoSap)}" placeholder="6000288360" autocomplete="off"></label>` : ''}
@@ -101,7 +123,8 @@ function ffHistorialHtml(){
       <td class="code">${esc(x.pedido_sap) || '—'}</td><td class="code">${esc(x.entrega) || '—'}</td><td class="code">${esc(x.grupo) || '—'}</td>
       <td><span class="tag ${tag}">${txt}</span>${pendiente && x.mensaje ? `<br><span class="small muted">${esc(x.mensaje)}</span>` : ''}</td>
       <td class="ff-acc">${pendiente ? `<button type="button" class="btn sm" data-ffh="retomar" data-id="${x.id}" title="Sigue desde la etapa que falló, sin crear de nuevo lo que ya existe">Retomar</button>
-        <button type="button" class="btn quiet sm" data-ffh="quitar" data-id="${x.id}" title="Sácalo del historial (por ejemplo, si lo borraste en SAP)">Quitar</button>` : ''}</td></tr>`;
+        <button type="button" class="btn quiet sm" data-ffh="quitar" data-id="${x.id}" title="Sácalo del historial (por ejemplo, si lo borraste en SAP)">Quitar</button>`
+        : `<button type="button" class="btn quiet sm" data-ffh="retomar" data-id="${x.id}" title="Abre el pedido con su cubicaje, sus productos y el PDF">Abrir</button>`}</td></tr>`;
   };
   return `<section class="panel" aria-label="Historial" data-k="ff-historial"><div class="panel-h"><h2>Historial</h2>
       <span class="small muted num">${fmt(h.lista.length)} ${h.lista.length === 1 ? 'registro' : 'registros'}</span><span class="spacer"></span>
@@ -128,10 +151,11 @@ async function ffRetomar(id){
   const iso = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(d.fecha || '');
   const p = {id: 'p' + Date.now().toString(36) + (++f.seq), archivo: d.archivo || 'historial', pedido: d.pedido, errores: [], avisos: [],
     fecha: iso ? `${iso[3]}-${iso[2]}-${iso[1]}` : '', referencia: d.referencia || '', vehiculo: d.vehiculo === 'camion50' ? 'camion50' : 'rampla', cub: null, cubCalc: false,
-    cubError: '', cam: 0, desde: FF_SIGUIENTE[d.etapa] || 'grupo', pedidoSap: d.pedido_sap, entrega: d.entrega, resultado: null, error: '', sapCorriendo: false, historialId: d.id};
+    cubError: '', cam: 0, desde: FF_SIGUIENTE[d.etapa] || 'grupo', pedidoSap: d.pedido_sap, entrega: d.entrega, resultado: null, error: '', sapCorriendo: false, historialId: d.id,
+    terminado: d.estado === 'completo'};                       // un pedido completo se abre para ver su cubicaje y bajar el PDF; no se vuelve a crear
   f.pedidos.push(p); render();
   ffCubicar(p);
-  toast('Pedido retomado: sigue desde la etapa que faltaba');
+  toast(p.terminado ? 'Pedido abierto con su cubicaje' : 'Pedido retomado: sigue desde la etapa que faltaba');
 }
 function vistaFulfillment(){
   const f = UI.ff;
@@ -180,6 +204,27 @@ async function ffCubicar(p){
   } catch(e){ if (p.gen === gen) p.cubError = e.message; }
   if (p.gen === gen) p.cubCalc = false;
   render();
+}
+
+/* El PDF lo arma el visor 3D (un archivo por camión). Si el 3D de este pedido no está abierto, se abre, se espera a que cargue y se pide el PDF. */
+async function ffPdf(p){
+  if (!p.cub || !(p.cub.camiones || []).length){ toast('Este pedido todavía no tiene cubicaje'); return; }
+  const nom = 'DTC ' + (p.referencia.trim() || p.archivo.replace(/\.[^.]+$/, ''));        // el PDF dice a qué pedido corresponde
+  try { const j = JSON.parse(p.cub.visor_json); if (j.pedido !== nom){ j.pedido = nom; p.cub.visor_json = JSON.stringify(j); } } catch(e){ /* sin datos del visor: se exporta como viene */ }
+  UI.ff.abierto = p.id;
+  const sec = document.querySelector(`[data-k="ffsec-cub-${CSS.escape(p.id)}"]`); if (sec) sec.open = true;
+  render();
+  for (let i = 0; i < 100; i++){                                       // hasta 10 s a que el 3D cargue y reciba los datos
+    const f = Visor.frames().find(x => x.dataset.visor === 'ff:' + p.id);
+    if (f && Visor.listos.has(f) && Visor.enviado.get(f) === p.cub.visor_json){
+      const n = p.cub.camiones.length;
+      toast(n > 1 ? `Se descargarán ${n} PDF, uno por camión. Si el navegador pregunta, permite las descargas múltiples.` : 'Generando el PDF…');
+      Visor.mandar({tipo: 'od-visor-pdf', soloActual: false}, f);
+      return;
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  toast('El 3D no terminó de cargar: inténtalo de nuevo en un momento.');
 }
 
 async function ffEjecutar(p, ensayo){
@@ -237,6 +282,7 @@ document.addEventListener('click', ev => {
   if (a === 'ensayo') ffEjecutar(p, true);
   else if (a === 'crear') ffEjecutar(p, false);
   else if (a === 'quitar') ffQuitar(p);
+  else if (a === 'pdf') ffPdf(p);
   else if (a === 'ver3d'){ UI.ff.abierto = UI.ff.abierto === p.id ? null : p.id; render(); }
   else if (a === 'cam'){ p.cam = +t.dataset.i; Visor.camion(p.cam, Visor.frames().find(x => x.dataset.visor === 'ff:' + p.id)); render(); }
 });
