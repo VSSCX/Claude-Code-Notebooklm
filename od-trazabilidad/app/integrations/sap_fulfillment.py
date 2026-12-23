@@ -30,7 +30,12 @@ from .sap import (
 from .sap_crear import _aceptar_popups, _error_sap, crear_grupo
 
 # --- ME21N ---
+# La pantalla cambia de «número» según tenga la cabecera abierta (0013) o cerrada (0016): los mismos campos aparecen en una u otra.
 ME_CAB = "wnd[0]/usr/subSUB0:SAPLMEGUI:0013/subSUB0:SAPLMEGUI:0030/subSUB1:SAPLMEGUI:1105"
+ME_CAB_CERRADA = "wnd[0]/usr/subSUB0:SAPLMEGUI:0016/subSUB0:SAPLMEGUI:0030/subSUB1:SAPLMEGUI:1105"
+# El botón de la cabecera es el mismo: con la cabecera cerrada la abre, y con la abierta la cierra (así la tabla de posiciones gana filas).
+ME_BTN_ABRIR_CAB = "wnd[0]/usr/subSUB0:SAPLMEGUI:0016/subSUB1:SAPLMEVIEWS:1100/subSUB1:SAPLMEVIEWS:4000/btnDYN_4000-BUTTON"
+ME_BTN_CERRAR_CAB = "wnd[0]/usr/subSUB0:SAPLMEGUI:0013/subSUB1:SAPLMEVIEWS:1100/subSUB1:SAPLMEVIEWS:4000/btnDYN_4000-BUTTON"
 ME_ORG = ("wnd[0]/usr/subSUB0:SAPLMEGUI:0013/subSUB1:SAPLMEVIEWS:1100/subSUB2:SAPLMEVIEWS:1200/subSUB1:SAPLMEGUI:1102/"
           "tabsHEADER_DETAIL/tabpTABHDT9/ssubTABSTRIPCONTROL2SUB:SAPLMEGUI:1221")
 ME_TABLA = ("wnd[0]/usr/subSUB0:SAPLMEGUI:0016/subSUB2:SAPLMEVIEWS:1100/subSUB2:SAPLMEVIEWS:1200/subSUB1:SAPLMEGUI:1211/"
@@ -133,7 +138,36 @@ def _columnas_de(ses, tabla_id: str, campos: dict[str, str], prefijo_campo: str)
             if col is not None:
                 halladas[dato] = (col, pref)
                 break
+        else:                                  # la tabla dice tener menos columnas de las que hay (RESLO_BEZ está en la 33): se sigue hasta el tope
+            col = next((c for c in range(n, MAX_COLUMNAS + 1)
+                        if _por_id(ses, f"{tabla_id}/{esperado}{prefijo_campo}{campo}[{c},0]") is not None), None)
+            if col is not None:
+                halladas[dato] = (col, esperado)
     return halladas
+
+
+def _primero(ses, *ids: str) -> str:
+    """El primero de estos ids que existe en la pantalla ('' si ninguno): el mismo campo vive en un lugar u otro según el estado de ME21N."""
+    return next((i for i in ids if _por_id(ses, i) is not None), "")
+
+
+def _leer_celda_me(ses, dato: str, cols: dict, fila: int) -> tuple[str, list[str]]:
+    """Lo que dice una celda de la tabla de posiciones, y qué ids se miraron.
+
+    Una celda cambia de tipo según su estado: lista para escribir es «ctxt» (con ayuda de entrada) y, ya aceptada por SAP, el material
+    queda solo para leer y pasa a «txt». Por eso se miran las dos formas; mirar solo la que se usó para escribir da una celda «vacía»
+    aunque en pantalla se vea el producto."""
+    campo, col = CAMPOS_ME[dato], cols[dato][0]
+    vistos = []
+    for pref in dict.fromkeys((cols[dato][1], "ctxt", "txt")):
+        ident = f"{ME_TABLA}/{pref}MEPO1211-{campo}[{col},{fila}]"
+        vistos.append(ident.rsplit("/", 1)[-1])
+        o = _por_id(ses, ident)
+        if o is not None:
+            texto = str(getattr(o, "Text", "") or "").strip()
+            if texto:
+                return texto, vistos
+    return "", vistos
 
 
 def _filas_visibles(tabla) -> int:
@@ -179,15 +213,25 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
         ses.findById("wnd[0]").maximize()                         # ventana grande: la tabla muestra más filas y se scrollea menos
     except Exception:  # noqa: BLE001
         pass
-    ses.findById("wnd[0]").sendVKey(26)                      # como en el script grabado (abre la cabecera)
-    _esperar(ses, 5)
-
-    if not _poner(ses, ME_CAB + "/cmbMEPO_TOPLINE-BSART", p.tipo_pedido, clave=True):
-        res.mensaje = "ME21N no mostró el tipo de pedido. Revisa que la transacción esté abierta."
+    cab = _primero(ses, ME_CAB_CERRADA + "/ctxtMEPO_TOPLINE-SUPERFIELD", ME_CAB + "/ctxtMEPO_TOPLINE-SUPERFIELD")
+    if not cab:                                              # ni cerrada ni abierta: el script anterior abría la cabecera con esta tecla
+        ses.findById("wnd[0]").sendVKey(26)
+        _esperar(ses, 5)
+        cab = _primero(ses, ME_CAB + "/ctxtMEPO_TOPLINE-SUPERFIELD", ME_CAB_CERRADA + "/ctxtMEPO_TOPLINE-SUPERFIELD")
+    if not cab:
+        res.mensaje = "ME21N no mostró el campo del centro suministrador. Revisa que la transacción esté abierta."
         return _cerrar(res)
-    _poner(ses, ME_CAB + "/ctxtMEPO_TOPLINE-SUPERFIELD", p.centro_suministrador)
-    ses.findById("wnd[0]").sendVKey(0)
-    _esperar(ses, 8)
+    cab = cab.rsplit("/", 1)[0]
+    if _por_id(ses, cab + "/cmbMEPO_TOPLINE-BSART") is not None:
+        _poner(ses, cab + "/cmbMEPO_TOPLINE-BSART", p.tipo_pedido, clave=True)
+    else:
+        anotar(f"ME21N no mostró el tipo de pedido: se deja el que trae por defecto (se esperaba {p.tipo_pedido})")
+    _poner(ses, cab + "/ctxtMEPO_TOPLINE-SUPERFIELD", p.centro_suministrador)
+    if _por_id(ses, ME_BTN_ABRIR_CAB) is not None:           # cabecera cerrada: el botón la abre (y SAP procesa el centro, como un Enter)
+        _presionar(ses, ME_BTN_ABRIR_CAB, 8)
+    else:
+        ses.findById("wnd[0]").sendVKey(0)
+        _esperar(ses, 8)
     err = _error_sap(ses)
     if err:
         res.mensaje = err
@@ -195,8 +239,11 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
     for campo, valor in (("EKORG", p.org_compras), ("EKGRP", p.grupo_compras), ("BUKRS", p.sociedad)):
         _poner(ses, f"{ME_ORG}/ctxtMEPO1222-{campo}", valor)
     res.paso(f"Cabecera: {p.tipo_pedido}, centro {p.centro_suministrador}, {p.org_compras}/{p.grupo_compras}/{p.sociedad}")
-    ses.findById("wnd[0]").sendVKey(29)
-    _esperar(ses, 8)
+    if _por_id(ses, ME_BTN_CERRAR_CAB) is not None:          # se vuelve a cerrar: sin la cabecera la tabla de posiciones muestra muchas más filas
+        _presionar(ses, ME_BTN_CERRAR_CAB, 8)
+    else:
+        ses.findById("wnd[0]").sendVKey(29)
+        _esperar(ses, 8)
 
     tabla = _por_id(ses, ME_TABLA)
     if tabla is None:
@@ -249,14 +296,18 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
             res.mensaje = f"SAP rechazó las líneas {escritas + 1} a {escritas + len(lote)}: {err}"
             return _cerrar(res)
         # Antes de seguir (y mucho antes de grabar) se lee lo que quedó: un pedido grabado con líneas en blanco no se puede deshacer.
-        col_sku, pref_sku = cols["sku"]
+        # El SKU manda; si esa celda no se deja leer, vale la cantidad de la misma fila (que no se escribe en cualquier lado).
         for k, ln in enumerate(lote):
-            o = _por_id(ses, f"{ME_TABLA}/{pref_sku}MEPO1211-{CAMPOS_ME['sku']}[{col_sku},{primera + k}]")
-            quedo = str(getattr(o, "Text", "") or "").strip() if o is not None else ""
-            if quedo.lstrip("0") != str(ln.sku).strip().lstrip("0"):
-                res.mensaje = (f"La línea {escritas + k + 1} no quedó escrita en ME21N (se esperaba el SKU {ln.sku} y la celda dice "
-                               f"«{quedo}»). Se detuvo sin grabar nada.")
-                return _cerrar(res)
+            sku_leido, vistos = _leer_celda_me(ses, "sku", cols, primera + k)
+            if sku_leido.lstrip("0") == str(ln.sku).strip().lstrip("0"):
+                continue
+            qty_leida, _ = _leer_celda_me(ses, "qty", cols, primera + k)
+            if not sku_leido and qty_leida and _numero_sap(qty_leida) == float(ln.qty):
+                anotar(f"La línea {escritas + k + 1}: la celda del SKU no se pudo leer ({', '.join(vistos)}); se dio por buena porque la cantidad quedó bien")
+                continue
+            res.mensaje = (f"La línea {escritas + k + 1} no quedó escrita en ME21N: se esperaba el SKU {ln.sku} y se leyó «{sku_leido}» "
+                           f"(cantidad leída «{qty_leida}»; se miró {', '.join(vistos)}, fila {primera + k}). Se detuvo sin grabar nada.")
+            return _cerrar(res)
         escritas += len(lote)
         _aceptar_popups(ses)
     res.paso(f"Líneas escritas: {escritas}")
@@ -288,6 +339,15 @@ def crear_pedido_traslado(p: PedidoFF, ensayo: bool = False, ses=None) -> Result
     res.mensaje = f"Pedido de traslado {res.pedido_sap} creado con {escritas} líneas."
     res.paso(f"Grabado: {res.pedido_sap}")
     return _cerrar(res)
+
+
+def _numero_sap(txt: str) -> float:
+    """«1.234,5» -> 1234.5 (lo que muestra SAP en una cantidad)."""
+    t = str(txt).strip().replace(".", "").replace(",", ".")
+    try:
+        return float(t)
+    except ValueError:
+        return float("nan")
 
 
 def _valor_linea(ln: LineaFF, dato: str) -> str:

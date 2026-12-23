@@ -153,8 +153,12 @@ class SesionME21N:
 
     PREFIJO = {"EMATN": "ctxt", "MENGE": "txt", "CHARG": "ctxt", "EEIND": "ctxt", "RESLO_BEZ": "ctxt", "NAME1": "ctxt", "LGOBE": "ctxt"}
 
-    def __init__(self, columnas, visibles=3, pedido="6000288360", n_columnas=None):
+    def __init__(self, columnas, visibles=3, pedido="6000288360", n_columnas=None, cabecera_cerrada=False, visibles_sin_cabecera=None,
+                 material_solo_lectura=False):
         self.columnas = columnas                      # {campo técnico: índice de columna}
+        # como ME21N de verdad: con la cabecera cerrada (pantalla 0016) el botón la abre; abierta (0013) el botón la cierra y la tabla gana filas
+        self.cerrada, self.abierta, self.visibles_sin_cabecera = cabecera_cerrada, False, visibles_sin_cabecera
+        self.material_solo_lectura, self.bloqueadas = material_solo_lectura, set()      # el material aceptado por SAP deja de ser «ctxt»
         self.n_columnas, self.sondeos = n_columnas, []
         self.visibles, self.pedido = visibles, pedido
         self.scroll = Scroll(100, visibles)
@@ -165,6 +169,7 @@ class SesionME21N:
         self.barra = Barra()
         self.Busy = False
         self.comandos: list[str] = []
+        self.apretados: list[str] = []
 
     def findById(self, ident):
         if ident == "wnd[0]/tbar[0]/okcd":
@@ -175,6 +180,17 @@ class SesionME21N:
             return self.barra
         if ident == ff.ME_TABLA:
             return Tabla(self.visibles, self.scroll, self.n_columnas)
+        if self.cerrada:
+            if ident == ff.ME_BTN_ABRIR_CAB and not self.abierta:
+                return _Boton(self, ident)
+            if ident == ff.ME_BTN_CERRAR_CAB and self.abierta:
+                return _Boton(self, ident)
+            if ident.startswith(ff.ME_CAB_CERRADA + "/") and not self.abierta:
+                return self.cabecera.setdefault(ident.rsplit("/", 1)[1], Campo())
+            if ident.startswith(ff.ME_ORG + "/") and self.abierta:
+                return self.cabecera.setdefault(ident.rsplit("/", 1)[1], Campo())
+            if not ident.startswith(ff.ME_TABLA + "/") and ident.startswith("wnd[0]/usr/"):
+                raise KeyError(ident)
         if ident.startswith(ff.ME_TABLA + "/"):
             pref_campo, _, coord = ident[len(ff.ME_TABLA) + 1:].partition("[")
             col, _, fila = coord.rstrip("]").partition(",")
@@ -182,7 +198,10 @@ class SesionME21N:
             for pref in ("ctxt", "txt"):
                 if pref_campo.startswith(pref + "MEPO1211-"):
                     campo = pref_campo[len(pref) + 9:]
-                    if self.PREFIJO.get(campo) == pref and self.columnas.get(campo) == int(col) and int(fila) < self.visibles:
+                    esperado = self.PREFIJO.get(campo)
+                    if campo == "EMATN" and (self.scroll.Position + int(fila)) in self.bloqueadas:
+                        esperado = "txt"                      # ya aceptado por SAP: solo para leer
+                    if esperado == pref and self.columnas.get(campo) == int(col) and int(fila) < self.visibles:
                         return CampoTabla(self, campo, int(fila))
             raise KeyError(ident)
         for base in (ff.ME_CAB, ff.ME_ORG):
@@ -196,6 +215,8 @@ class SesionME21N:
         if k == 0 and self.okcd.Text:
             self.comandos.append(self.okcd.Text)
             self.okcd.Text = ""
+        if k == 0 and self.material_solo_lectura:
+            self.bloqueadas |= {i for i, f in self.filas.items() if f.get("EMATN")}
         if k == 11:
             self.barra = Barra(f"Pedido traslado entre centros creado con el número {self.pedido}")
 
@@ -360,6 +381,12 @@ class _Boton(Campo):
         self._ses.apretados.append(self._ident)
         if self._ident == "wnd[0]/tbar[1]/btn[19]":
             self._ses.creada = True
+        if self._ident == ff.ME_BTN_ABRIR_CAB:
+            self._ses.abierta = True
+        if self._ident == ff.ME_BTN_CERRAR_CAB:
+            self._ses.abierta = False
+            if self._ses.visibles_sin_cabecera:
+                self._ses.visibles = self._ses.visibles_sin_cabecera
 
 
 def test_vl10b_crea_la_entrega_y_lee_su_numero_de_la_lista():
@@ -475,7 +502,9 @@ def test_la_busqueda_de_columnas_se_limita_a_las_que_tiene_la_tabla():
     ses = SesionME21N(layout, n_columnas=11)
     assert ff.crear_pedido_traslado(_pedido(1), ses=ses).ok
     sondeos_de_busqueda = [s for s in ses.sondeos if s[2] == 0]
-    assert max(c for _, c, _ in sondeos_de_busqueda) <= 10
+    # más allá de las columnas que dice la tabla solo se sigue buscando lo que falta (LGOBE) y con una sola forma de campo
+    lejanos = {p for p, c, _ in sondeos_de_busqueda if c > 10}
+    assert lejanos == {"ctxtMEPO1211-LGOBE"} and max(c for _, c, _ in sondeos_de_busqueda) <= 60
     # cada campo que sí está se encuentra al primer intento de prefijo (MENGE es txt, el resto ctxt)
     assert ("ctxtMEPO1211-EMATN", 8, 0) in ses.sondeos and ("txtMEPO1211-MENGE", 3, 0) in ses.sondeos
     assert not any(p == "txtMEPO1211-EMATN" for p, _, _ in ses.sondeos)
@@ -632,3 +661,36 @@ def test_me21n_se_detiene_sin_grabar_si_la_tabla_no_baja_nada():
     ses.scroll = ScrollLimitado(ses, page=3, holgura=-1000)          # una tabla que no deja avanzar
     r = ff.crear_pedido_traslado(_muchas_lineas(7), ses=ses)
     assert not r.ok and "no dejó avanzar" in r.mensaje and 11 not in ses.teclas
+
+
+def test_me21n_lee_bien_el_material_aunque_sap_lo_deje_solo_para_leer():
+    """Error real: tras el Enter el material pasa de «ctxt» a «txt» y la lectura de control decía «celda vacía» con el producto a la vista."""
+    ses = SesionME21N(LAYOUT_A, visibles=4, material_solo_lectura=True)
+    r = ff.crear_pedido_traslado(_muchas_lineas(6), ses=ses)
+    assert r.ok and r.pedido_sap and 11 in ses.teclas, r.mensaje
+    assert sorted(ses.filas) == list(range(6))
+    assert not any("no se pudo leer" in i for i in r.incidencias)        # el SKU se leyó de verdad, no se dio por bueno por la cantidad
+
+
+def test_me21n_sigue_la_secuencia_del_script_grabado_con_la_cabecera_cerrada():
+    """Cabecera cerrada: se escribe el centro, el botón la abre, se llenan los datos de compras, se cierra y la tabla gana filas."""
+    ses = SesionME21N(LAYOUT_A, visibles=3, cabecera_cerrada=True, visibles_sin_cabecera=24, material_solo_lectura=True)
+    r = ff.crear_pedido_traslado(_muchas_lineas(19), ses=ses)
+    assert r.ok and r.pedido_sap, r.mensaje
+    assert ses.apretados == [ff.ME_BTN_ABRIR_CAB, ff.ME_BTN_CERRAR_CAB]                  # abre y cierra, una vez cada uno
+    assert ses.cabecera["ctxtMEPO_TOPLINE-SUPERFIELD"].Text == "CE02" and ses.cabecera["ctxtMEPO1222-EKORG"].Text == "CCT1"
+    assert ses.cabecera["ctxtMEPO1222-BUKRS"].Text == "TC04" and 26 not in ses.teclas and 29 not in ses.teclas
+    assert sorted(ses.filas) == list(range(19)) and ses.scroll.historia == []             # las 19 líneas caben sin scrollear nada
+
+
+def test_me21n_no_da_por_buena_una_linea_que_no_quedo_ni_en_el_sku_ni_en_la_cantidad():
+    ses = SesionME21N(LAYOUT_A, visibles=3)
+    orig = ses.sendVKey
+
+    def borra(k):                                               # SAP «traga» las líneas al aceptarlas
+        orig(k)
+        if k == 0 and ses.filas:
+            ses.filas.clear()
+    ses.sendVKey = borra
+    r = ff.crear_pedido_traslado(_muchas_lineas(2), ses=ses)
+    assert not r.ok and "no quedó escrita" in r.mensaje and "cantidad leída" in r.mensaje and 11 not in ses.teclas
