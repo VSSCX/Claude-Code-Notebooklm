@@ -11,6 +11,7 @@ from ..db import SessionLocal, get_session
 from ..integrations import acciones
 from ..models import Config, PedidoFulfillment, ahora
 from .cubicaje._comun import _commit
+from .cubicaje.ajustes import ajustar_carga
 from .cubicaje.libre import cubicar_carga, espacio_de
 
 router = APIRouter()
@@ -44,6 +45,12 @@ def cubicaje_fulfillment(body: dict, s: Session = Depends(get_session)):
         raise HTTPException(422, "Falta el pedido o sus productos.")
     vista = "camion50" if str(body.get("vista") or "").lower() == "camion50" else "rampla"
     return cubicar_carga({"lineas": lineas, "modo": "MDA", "vista": vista, "pedido": f"FF {ident}"}, s, f"ff:{ident}")
+
+
+@router.post("/fulfillment/cubicaje/{ident}/ajustes")
+def ajustar_cubicaje_fulfillment(ident: str, body: dict, s: Session = Depends(get_session)):
+    """Guarda lo que se movió, giró o rotó a mano en el 3D de un pedido y rehace lo que lleva cada camión (y por tanto el PDF)."""
+    return ajustar_carga(body, s, f"ff:{ident}")
 
 
 @router.delete("/fulfillment/cubicaje/{ident}", status_code=204)

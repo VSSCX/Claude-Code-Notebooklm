@@ -10,7 +10,7 @@ from ...db import get_session
 from ...models import Config
 from ..comun import _clave_cubicaje
 from ._comun import _commit, _datos_visor, _escribir_visor
-from .libre import ESPACIOS
+from .libre import espacio_de
 from .pedido import _nombre_visor_pedido
 
 router = APIRouter()
@@ -54,7 +54,7 @@ def ajustar_cubicaje_de_pedido(numero: str, body: dict, s: Session = Depends(get
 
 def _completo_libre(s: Session, espacio: str = "libre"):
     """La carga completa del cubicador (documento y JSON del visor), o None si no se guardó (cubicaje anterior a esta versión)."""
-    clave, nombre = ESPACIOS[espacio]
+    clave, nombre = espacio_de(espacio)
     c = s.get(Config, f"{clave}_completo")
     full = _datos_visor(f"{nombre}_completo")
     return (json.loads(c.valor), full) if c is not None and full else (None, "")
@@ -65,7 +65,7 @@ def _guardar_libre(s: Session, completo: dict, full_json: str, vista: str, n_pal
     """Guarda la carga completa y deja lista la vista pedida (la que se ve en pantalla)."""
     from ...config import settings
     from ...cubicaje.visor import guardar_datos_visor
-    clave, nombre = ESPACIOS[espacio]
+    clave, nombre = espacio_de(espacio)
     guardar_datos_visor(settings.visores_dir, f"{nombre}_completo", full_json)
     domain.guardar_config(s, f"{clave}_completo", completo)
     doc, visor = vistas.presentar(completo, full_json, vista, n_pal, pallet_camion)
@@ -80,7 +80,7 @@ def ajustar_carga(body: dict, s: Session, espacio: str = "libre") -> dict:
     """Guarda lo que el analista dejó en el 3D del cubicador. Si miraba un solo pallet, sus cambios se vuelven a poner en su lugar
     del camión: al cambiar de vista siguen ahí."""
     visor = _visor_valido(body)
-    clave, _ = ESPACIOS[espacio]
+    clave, _ = espacio_de(espacio)
     c = s.get(Config, clave)
     doc = json.loads(c.valor) if c else {}
     if not doc.get("camiones"):

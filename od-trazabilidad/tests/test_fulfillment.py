@@ -710,3 +710,26 @@ def test_el_numero_de_pedido_sale_de_la_barra_de_estado():
     ses = SesionME21N(LAYOUT_A, visibles=8, pedido="sin número")
     r = ff.crear_pedido_traslado(_muchas_lineas(2), ses=ses)
     assert not r.ok and "no devolvió el número" in r.mensaje and "sin número" in r.mensaje
+
+
+def test_el_cubicaje_de_cada_pedido_dtc_se_puede_ajustar_a_mano(c, tmp_path):  # noqa: F811
+    """Lo que se mueve en el 3D de un pedido DTC se guarda en ese pedido, rehace lo que lleva cada camión y no toca a los demás."""
+    from .test_api import _medidas_vev, _mover_cajas_en_el_visor
+    skus = _medidas_vev(c, tmp_path)
+    a = c.post("/api/fulfillment/cubicaje", json={"id": "pa1", "lineas": [{"sku": s, "qty": 6} for s in skus[:3]]}).json()
+    b = c.post("/api/fulfillment/cubicaje", json={"id": "pb2", "lineas": [{"sku": skus[4], "qty": 5}]}).json()
+    total = a["unidades"]
+    assert len(a["camiones"]) == 1 and total == 18 and "ajustado" not in a
+    r = c.post("/api/fulfillment/cubicaje/pa1/ajustes", json={"visor": _mover_cajas_en_el_visor(a["visor_json"], 5, True)})
+    assert r.status_code == 200, r.text
+    aj = r.json()
+    assert [x["numero"] for x in aj["camiones"]] == [1, 2] and aj["unidades"] == total and aj["ajustado"] and aj["visor_json"]
+    assert sorted(x["unidades"] for x in aj["carga_por_camion"]) == [5, total - 5]            # lo que lleva cada camión sale de lo ajustado
+    # queda guardado en su espacio y el otro pedido sigue como estaba
+    assert c.post("/api/fulfillment/cubicaje/pb2/ajustes", json={"visor": "no es json"}).status_code == 422
+    assert c.post("/api/fulfillment/cubicaje/pb2/ajustes", json={"visor": b["visor_json"]}).status_code == 200
+    # recalcular (volver a la sugerencia) descarta los ajustes de ese pedido
+    otra = c.post("/api/fulfillment/cubicaje", json={"id": "pa1", "lineas": [{"sku": s, "qty": 6} for s in skus[:3]]}).json()
+    assert len(otra["camiones"]) == 1 and "ajustado" not in otra
+    # un pedido que no se cubicó no se puede ajustar
+    assert c.post("/api/fulfillment/cubicaje/nada/ajustes", json={"visor": b["visor_json"]}).status_code == 404

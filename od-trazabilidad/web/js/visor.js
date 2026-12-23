@@ -87,7 +87,11 @@ const Visor = {
       if (cb.conjunto) return 'es un cubicaje conjunto';
       return cb.recalculando ? 'se está recalculando' : '';
     }
-    if (k.startsWith('ff:')) return 'el cubicaje del pedido DTC no se ajusta a mano';
+    if (k.startsWith('ff:')){
+      const p = ffPedido(k.slice(3));
+      if (!(p && p.cub && (p.cub.camiones || []).length)) return 'todavía no hay carga cubicada';
+      return p.cubCalc ? 'se está calculando' : '';
+    }
     return 'la entrega ya está creada';
   },
   editable(f){ return !this.motivoNoEditable(f); },
@@ -114,9 +118,12 @@ const Visor = {
     while (sig){
       this.pend[k] = null;
       try {
-        const libre = k === 'libre', vev = k === 'vev', n = libre || vev ? '' : k.slice(7);
-        const doc = await api('POST', libre ? '/cubicaje-libre/ajustes' : vev ? '/cubicaje-vev/ajustes' : `/cubicaje/${encodeURIComponent(n)}/ajustes`, {visor: sig});
-        if (libre) UI.cub = {...UI.cub, ...doc}; else if (vev) UI.vev.doc = {...UI.vev.doc, ...doc}; else UI.cubicaje[n] = {...UI.cubicaje[n], ...doc};
+        const libre = k === 'libre', vev = k === 'vev', ff = k.startsWith('ff:'), n = libre || vev ? '' : k.slice(ff ? 3 : 7);
+        const doc = await api('POST', libre ? '/cubicaje-libre/ajustes' : vev ? '/cubicaje-vev/ajustes' : ff ? `/fulfillment/cubicaje/${encodeURIComponent(n)}/ajustes`
+          : `/cubicaje/${encodeURIComponent(n)}/ajustes`, {visor: sig});
+        if (libre) UI.cub = {...UI.cub, ...doc}; else if (vev) UI.vev.doc = {...UI.vev.doc, ...doc};
+        else if (ff){ const pf = ffPedido(n); if (pf) pf.cub = {...pf.cub, ...doc}; }
+        else UI.cubicaje[n] = {...UI.cubicaje[n], ...doc};
         if (!this.pend[k]){ delete this.edit[k]; this.enviado.set(f, sig); }
       } catch(e){
         toast(e.message);

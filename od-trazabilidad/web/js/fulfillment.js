@@ -47,6 +47,15 @@ function ffResumenCub(p){
     ${sin.length ? `<p class="small" style="margin:6px 0 0"><span class="tag warn">Sin medidas</span> ${sin.map(esc).join(', ')}: no entran al cubicaje (agrégalos a la Base de Medidas).</p>` : ''}`;
 }
 
+/* Aviso sobre el 3D cuando hay ajustes a mano, con la salida: volver a lo que sugiere el motor (el contenedor siempre existe: no mueve al visor) */
+function ffAvisoAjustado(p){
+  const a = p.cub && p.cub.ajustado, slot = h => `<div data-k="aviso-aj-ff-${esc(p.id)}">${h}</div>`;
+  if (!a) return slot('');
+  return slot(`<div class="aviso info" role="status"><div class="aviso-cuerpo"><b>Ajustado a mano en el 3D.</b>
+    <span class="small">${fmt(a.cajas_ahora)} cajas ahora${a.cajas_antes !== a.cajas_ahora ? ` (el motor había sugerido ${fmt(a.cajas_antes)})` : ''}. Lo que lleva cada camión, el PDF y el reparto salen de lo que dejaste en el 3D.</span></div>
+    <button type="button" class="btn sm" data-ff="volver" title="Descarta tus ajustes y deja lo que sugiere el motor">Volver a la sugerencia</button></div>`);
+}
+
 /* Qué lleva cada camión (productos y unidades), tal como lo cubicó el motor */
 function ffCargaPorCamion(p){
   const cams = (p.cub && p.cub.carga_por_camion) || [], ocup = {};
@@ -64,7 +73,8 @@ function ffSecciones(p){
   const desc = (c && c.detalle_lineas) || {};
   return `<div class="ff-secs">
     <details class="ff-sec" data-k="ffsec-cub-${esc(p.id)}" open><summary><b>Cubicaje</b><span class="small muted">${esc(resumenCub)}</span></summary>
-      <div class="ff-sec-c"><div class="ff-cub" aria-live="polite">${ffResumenCub(p)}</div>${ffVisor(p)}</div></details>
+      <div class="ff-sec-c"><div class="ff-cub" aria-live="polite">${ffResumenCub(p)}</div>${ffAvisoAjustado(p)}${ffVisor(p)}
+        ${p.cub && p.cub.visor_vivo && UI.ff.abierto === p.id ? '<p class="small muted" style="margin:0">Doble clic en una caja para elegirla: se puede mover, girar (R) y acostar (T / V). Lo que cambies se guarda solo.</p>' : ''}</div></details>
     <details class="ff-sec" data-k="ffsec-prod-${esc(p.id)}"><summary><b>Productos y cantidades</b><span class="small muted">${fmt(p.pedido.lineas.length)} productos · ${fmt(total)} unidades</span></summary>
       <div class="ff-sec-c"><div class="tabla-larga"><table class="tbl"><thead><tr><th>SKU</th><th>Descripción</th><th class="n">Cantidad</th><th>Lote</th><th>Almacén procedencia</th><th>Almacén destino</th></tr></thead>
         <tbody>${p.pedido.lineas.map((l, i) => `<tr data-k="ffl-${esc(p.id)}-${i}"><td class="code">${esc(l.sku)}</td><td>${esc(String((desc[l.sku] || {}).descripcion || '').replace(l.sku, '').trim())}</td><td class="n">${fmt(l.qty)}</td><td>${esc(l.lote)}</td><td>${esc(l.almacen_origen)}</td><td>${esc(l.almacen_destino)}</td></tr>`).join('')}</tbody></table></div>
@@ -283,6 +293,7 @@ document.addEventListener('click', ev => {
   else if (a === 'crear') ffEjecutar(p, false);
   else if (a === 'quitar') ffQuitar(p);
   else if (a === 'pdf') ffPdf(p);
+  else if (a === 'volver'){ Visor.esperarGuardado('ff:' + p.id).then(() => ffCubicar(p)); }
   else if (a === 'ver3d'){ UI.ff.abierto = UI.ff.abierto === p.id ? null : p.id; render(); }
   else if (a === 'cam'){ p.cam = +t.dataset.i; Visor.camion(p.cam, Visor.frames().find(x => x.dataset.visor === 'ff:' + p.id)); render(); }
 });
@@ -291,7 +302,16 @@ document.addEventListener('change', ev => {
   if (i.dataset.ffArchivo !== undefined){ ffLeer(i.files); i.value = ''; return; }
   const card = i.closest('[data-ff-id]'), p = card && ffPedido(card.dataset.ffId); if (!p) return;
   if (i.dataset.ffDesde !== undefined){ p.desde = i.value; render(); }
-  else if (i.dataset.ffVeh !== undefined){ p.vehiculo = i.value; if (!p.errores.length) ffCubicar(p); }
+  else if (i.dataset.ffVeh !== undefined){
+    if (p.cub && p.cub.ajustado){
+      preguntar({titulo: 'Cambiar de camión', ok: 'Cubicar de nuevo', peligro: true,
+        texto: 'Este pedido tiene ajustes hechos a mano en el 3D. Para verlo en otro tipo de camión hay que armarlo de nuevo y se pierden.'}).then(r => {
+        if (r){ p.vehiculo = i.value; if (!p.errores.length) ffCubicar(p); } else render();        // sin confirmar, el selector vuelve a lo que estaba
+      });
+      return;
+    }
+    p.vehiculo = i.value; if (!p.errores.length) ffCubicar(p);
+  }
 });
 document.addEventListener('input', ev => {
   const i = ev.target; if (UI.view !== 'fulfillment' || !i.dataset) return;
